@@ -485,35 +485,30 @@ function noMicFallback(custom) {
   $$('.notice').forEach(n => { n.textContent = msg; n.hidden = false; });
   speak(msg);
 }
-function listen(retried) {
-  let finalT = '', lastT = '', conf = 1, err = '';
+/* 음성 인식 한 번. tries는 자동으로 다시 시도한 횟수(최대 2번) */
+function listen(tries) {
+  tries = tries || 0;
+  let finalT = '', lastT = '', conf = 1, err = '', ended = false, quietT = 0, maxT = 0;
   const startedAt = Date.now();
-  try { rec = new Rec(); } catch (e) { noMicFallback(); return; }
-  const me = rec;
-  rec.lang = 'ko-KR'; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
-  let quietT = 0;
-  const finish = () => { if (rec === me) { me._byUs = true; try { me.stop(); } catch (e) {} } };
-  const maxT = setTimeout(finish, 10000);
-  rec.onresult = e => {
-    let t = '';
-    for (let i = 0; i < e.results.length; i++) {
-      t += e.results[i][0].transcript;
-      if (e.results[i].isFinal) { finalT = t; conf = e.results[i][0].confidence; }
-    }
-    lastT = t; setLive(t);
-    clearTimeout(quietT); quietT = setTimeout(finish, 1500);
-  };
-  rec.onerror = e => { err = e.error; micErr = e.error + ' (' + new Date().toLocaleTimeString() + ')'; };
-  rec.onend = () => {
+  /* 앞에서 쓰던 인식기가 남아 있으면 확실히 끈다. 남은 인식기가 마이크를 쥐고 있으면 두 번째부터 안 되는 폰이 있다 */
+  if (rec) { const old = rec; rec = null; old._byUs = true; try { old.abort(); } catch (e) {} }
+  let me;
+  try { me = new Rec(); } catch (e) { noMicFallback(); return; }
+  rec = me;
+  me.lang = 'ko-KR'; me.interimResults = true; me.continuous = false; me.maxAlternatives = 1;
+  const end = () => {
+    if (ended) return; ended = true;
     clearTimeout(quietT); clearTimeout(maxT);
+    if (rec !== me) return;  /* 이미 새 인식기로 바뀌었으면 옛 인식기의 끝 신호는 무시 */
     rec = null;
     const said = (finalT || lastT).trim();
     if (said) { micErr = '없음 (마지막 인식: ' + said.slice(0, 20) + ')'; heard(said, finalT ? conf : 1); return; }
-    if (!me._byUs && !retried && /^(aborted|audio-capture|)$/.test(err) && Date.now() - startedAt < 1500) {
-      setTimeout(() => listen(true), 400); return;  /* 너무 빨리 끊겼으면 한 번 더 */
+    /* 켜자마자 끊겼으면 폰이 아직 마이크를 못 넘겨준 것. 잠깐 쉬었다가 최대 2번 다시 켠다 */
+    if (!me._byUs && tries < 2 && /^(aborted|audio-capture|no-speech|)$/.test(err) && Date.now() - startedAt < 1500) {
+      setTimeout(() => { if (mode === 'listen' && !rec) listen(tries + 1); }, 300 + tries * 400); return;
     }
     setMode('idle');
-    if (err === 'aborted' && me._byUs) return;
+    if (me._byUs && (err === 'aborted' || !err) && !me._timeout) return;
     if (/not-allowed|service-not-allowed/.test(err)) { noMicFallback('마이크 사용이 허용되지 않았어요. 주소창 옆 자물쇠 버튼에서 마이크를 허용한 뒤 다시 눌러 주세요. 그동안은 글자로 입력할 수 있어요.'); return; }
     const MSG = {
       'audio-capture': '마이크를 쓸 수 없어요. 다른 앱이 마이크를 쓰고 있지 않은지 확인해 주세요.',
@@ -525,20 +520,59 @@ function listen(retried) {
     toast(`${msg} (오류: ${err || '응답 없음'})`); speak(msg);
     if (err === 'language-not-supported') openType();
   };
+  /* 우리가 멈춤. 폰에 따라 멈춰도 끝 신호(onend)가 안 오는 경우가 있어서, 1.5초 안에 안 오면 강제로 끝낸다 */
+  const finish = timeout => {
+    if (ended || rec !== me) return;
+    me._byUs = true; if (timeout) me._timeout = true;
+    try { me.stop(); } catch (e) {}
+    setTimeout(() => { if (!ended) { try { me.abort(); } catch (e) {} end(); } }, 1500);
+  };
+  me._finish = finish;
+  maxT = setTimeout(() => finish(true), 10000);
+  me.onresult = e => {
+    if (ended) return;
+    let t = '';
+    for (let i = 0; i < e.results.length; i++) {
+      t += e.results[i][0].transcript;
+      if (e.results[i].isFinal) { finalT = t; conf = e.results[i][0].confidence; }
+    }
+    lastT = t; setLive(t);
+    clearTimeout(quietT); quietT = setTimeout(() => finish(false), 1500);
+  };
+  me.onerror = e => { if (ended) return; err = e.error; micErr = e.error + ' (' + new Date().toLocaleTimeString() + ')'; };
+  me.onend = end;
   $$('.notice').forEach(n => { n.hidden = true; });
-  beep(); setMode('listen');
-  try { rec.start(); } catch (e) { rec = null; noMicFallback(); }
+  if (!tries) beep();
+  setMode('listen');
+  try { me.start(); }
+  catch (e) {
+    /* 켜기 자체가 실패해도 마이크를 영영 끄지 않는다. 잠깐 뒤 다시 시도하고, 그래도 안 되면 알려만 준다 */
+    ended = true; clearTimeout(maxT); rec = null;
+    const name = (e && e.name) || '시작 실패';
+    micErr = name + ' (' + new Date().toLocaleTimeString() + ')';
+    if (tries < 2) { setTimeout(() => { if (mode === 'listen' && !rec) listen(tries + 1); }, 400 + tries * 400); return; }
+    setMode('idle');
+    toast(`마이크를 켜지 못했어요. 잠시 뒤 다시 눌러 주세요. (오류: ${name})`);
+  }
 }
 function stopDict() { clearTimeout(dictTimer); try { const p = dict.stop(); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
-function listenDict() {
+function listenDict(tries) {
+  tries = tries || 0;
   usingDict = true; dictFinal = ''; dictPartial = '';
+  const retry = () => { usingDict = false; setMode('listen'); setTimeout(() => { if (mode === 'listen' && !usingDict) listenDict(tries + 1); }, 500); };
   let p;
-  try { p = dict.start(); } catch (e) { usingDict = false; noMicFallback(); return; }  /* 클릭 직후 바로 시작해야 한다 */
-  beep(); setMode('listen');
+  try { p = dict.start(); }  /* 클릭 직후 바로 시작해야 한다 */
+  catch (e) { if (!tries) { retry(); return; } usingDict = false; setMode('idle'); toast(`마이크를 켜지 못했어요. 다시 눌러 주세요. (오류: ${(e && (e.code || e.name)) || '시작 실패'})`); return; }
+  if (!tries) beep();
+  setMode('listen');
   clearTimeout(dictTimer); dictTimer = setTimeout(() => { if (mode === 'listen' && usingDict) stopDict(); }, 8000);
   if (p && p.catch) p.catch(e => {
-    usingDict = false;
-    if (e && e.code === 'not_granted') { dict = null; noMicFallback(); } else setMode('idle');
+    if (!usingDict) return;
+    usingDict = false; clearTimeout(dictTimer);
+    if (e && e.code === 'not_granted') { dict = null; noMicFallback(); return; }
+    if (!tries && mode === 'listen') { retry(); return; }
+    micErr = ((e && (e.code || e.message)) || '시작 실패') + ' (' + new Date().toLocaleTimeString() + ')';
+    setMode('idle'); toast(`마이크를 켜지 못했어요. 다시 눌러 주세요. (오류: ${(e && (e.code || e.message)) || '시작 실패'})`);
   });
 }
 function wireDict() {
@@ -555,18 +589,22 @@ function wireDict() {
   });
 }
 function micTap() {
-  if (mode === 'listen') { if (usingDict) { stopDict(); return; } try { if (rec) { rec._byUs = true; rec.stop(); } } catch (e) {} return; }
+  if (mode === 'listen') {
+    if (usingDict) { stopDict(); return; }
+    if (rec && rec._finish) rec._finish(false); else setMode('idle');  /* 다시 시도 대기 중이면 그냥 멈춘다 */
+    return;
+  }
   if (mode === 'think' && busy) { toast('앞 질문에 대답하고 있어요. 잠시만 기다려 주세요.'); return; }
   if (!dict && (!Rec || noMic)) { openType(); if (!Rec && !noMic) noMicFallback(); return; }
   startListening();
 }
+/* 마이크는 누른 그 순간에 바로 켠다. 기다렸다 켜면 '사람이 누른 것'으로 인정하지 않는 폰이 있다.
+   읽어 주던 소리는 먼저 끄고, 그 탓에 바로 끊기면 listen()이 알아서 다시 켠다 */
 function startListening() {
-  const busyAudio = mode === 'speak' || (hasTTS && (speechSynthesis.speaking || speechSynthesis.pending)) || !audio.paused;
   stopSpeak();
-  if (dict && !noMic) { listenDict(); return; }
+  if (dict && !noMic) { listenDict(0); return; }
   if (!Rec || noMic) { openType(); return; }
-  /* 읽어 주던 소리가 남아 있으면 마이크가 소리를 못 받는 휴대폰이 있어서, 그때만 잠깐 기다린다 */
-  if (busyAudio) { setMode('listen'); setTimeout(() => listen(false), 400); } else listen(false);
+  listen(0);
 }
 
 /* ---------- 확인 시트 ---------- */
@@ -995,8 +1033,11 @@ function renderSettings() {
 }
 const applyXl = () => document.documentElement.classList.toggle('xl', !!S.xl);
 function go(id) {
-  if (mode === 'listen' && rec) { rec._byUs = true; try { rec.abort(); } catch (e) {} }
-  if (mode === 'listen' && usingDict) stopDict();
+  if (mode === 'listen') {
+    if (rec) { const r = rec; rec = null; r._byUs = true; try { r.abort(); } catch (e) {} }
+    if (usingDict) stopDict();
+    setMode('idle');
+  }
   closeSheet();
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + id));
   if (id === 'home') renderHome();
