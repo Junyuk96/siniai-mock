@@ -10,7 +10,7 @@
    IDEA: 집 전화기의 큰 통화 버튼처럼, 화면 한가운데 누르기만 하면 되는 버튼 하나.
    PICTURE: 첫 화면의 40% 이상을 차지하는 주황색 음성 버튼과 상태 표시.
    COLOUR and TYPE: 흰 바탕, 거의 검정 글씨, 감 주황 하나. Noto Sans KR 400/700.
-   LAYOUT: 휴대폰 한 화면(최대 430px). 인사 → 음성 버튼 → 추천 질문 → 큰 메뉴 4개. */
+   LAYOUT: 휴대폰 한 화면(최대 430px). 인사 → 음성 버튼 → 큰 메뉴 4개. */
 :root{color-scheme:light dark;--bg:light-dark(#ffffff,#141414);--ink:light-dark(#161616,#f2f2f2);--soft:light-dark(#555,#b8b8b8);--line:light-dark(#d6d6d6,#3c3c3c);--card:light-dark(#f3f1ee,#202020);--acc:#cf4a12;--accsoft:light-dark(#fde8dd,#3a2217);--outer:light-dark(#e7e4e0,#080808);--warn:#b3261e}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
@@ -124,7 +124,6 @@ h2{font-size:1.4rem;line-height:1.25;margin:6px 0 12px}
     <p class="miclabel"></p>
     <p class="live" aria-live="polite"></p>
   </div>
-  <div class="chips" id="homeChips"></div>
   <p class="notice" hidden></p>
   <button class="textbtn" type="button" data-type>글자로 입력하기</button>
   <form class="typeform" hidden><input aria-label="질문 입력" placeholder="여기에 질문을 쓰세요" autocomplete="off" enterkeyhint="send"><button class="sendbtn" type="button">보내기</button></form>
@@ -231,10 +230,9 @@ try {
   if (m) { S.key = decodeURIComponent(m[1]); save(); window.history.replaceState(null, '', location.pathname + location.search); }  /* history는 대화 기록 배열 이름과 겹쳐서 window를 붙인다 */
 } catch (e) {}
 
-const alarms = [{ day: '오늘', time: '오후 2시', text: '병원 예약' }, { day: '내일', time: '오전 8시', text: '약 드시기' }];
+const alarms = [{ day: '내일', time: '오전 8시', text: '약 드시기' }];
 const family = [{ rel: '큰딸', name: '김민지', tel: '010-1234-5678' }, { rel: '아들', name: '김민수', tel: '010-2345-6789' }, { rel: '며느리', name: '박지은', tel: '010-3456-7890' }];
 const history = [];
-const HOME_Q = ['오늘 날씨 어때?', '근처 복지관 행사 뭐 있어?', '내일 오전 10시에 병원 예약해줘', '딸한테 전화해줘'];
 const HELP_Q = ['오늘 날씨 어때?', '근처 복지관 행사 뭐 있어?', '어르신이 받을 수 있는 복지 뭐 있어?', '내일 오전 10시에 병원 예약해줘', '내일 아침 8시에 약 알려줘', '딸한테 전화해줘', '통장 비밀번호를 잊어버렸어', '택시 불러줘'];
 const LABEL = { idle: '누르고 말씀하세요', listen: '듣고 있어요', think: '잠시만요, 생각 중이에요', speak: '말하는 중 · 누르면 멈춰요' };
 const ICONS = '<svg class="i i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>'
@@ -481,7 +479,7 @@ function openType() {
 }
 function noMicFallback(custom) {
   noMic = !custom; setMode('idle'); openType();
-  const msg = custom || '이 화면에서는 마이크를 쓸 수 없어요. 글자로 입력하거나 추천 질문을 눌러 보세요.';
+  const msg = custom || '이 화면에서는 마이크를 쓸 수 없어요. 글자로 입력해 주세요.';
   $$('.notice').forEach(n => { n.textContent = msg; n.hidden = false; });
   speak(msg);
 }
@@ -705,7 +703,7 @@ function think(raw) {
   }
   const hit = MOCK.find(m => m[0].test(t));
   if (hit) return { say: typeof hit[1] === 'function' ? hit[1]() : hit[1], mock: true };
-  return { say: '잘 못 알아들었어요. 다시 한 번 천천히 말씀해 주세요. 아래 질문처럼 물어보셔도 돼요.', chips: true };
+  return { say: '잘 못 알아들었어요. 다시 한 번 천천히 말씀해 주세요.', fallback: true };
 }
 /* AI가 연결되지 않았을 때 쓰는 목업용 예시 답변. 병원·버스·복지관 정보는 시연용으로 지어낸 예시다 */
 const MOCK = [
@@ -881,7 +879,7 @@ function booking(t) {
     return { say: `${b.name} ${b.verb || '예약'}${b.verb === '신청' ? '을' : '을'} 취소했어요.`, local: true };
   }
   if (/확인|언제|뭐 있|있어\?|있나/.test(t)) {
-    if (!bookings.length) return { say: '아직 잡힌 예약이 없어요. 내일 오전 10시에 병원 예약해줘, 처럼 말씀해 주세요.', local: true };
+    if (!bookings.length) return { say: '아직 잡힌 예약이 없어요.', local: true };
     return { say: `예약이 ${bookings.length}건 있어요. ` + bookings.map(b => `${b.date} ${b.time} ${b.name}`).join(', ') + '.', local: true };
   }
   const sv = SERVICES.find(x => x.key.test(t));
@@ -970,13 +968,12 @@ async function respond(text, th) {
       catch (e) { console.warn('Claude 답변 실패', e); if (e && e.code === 'not_granted') claudeAI = null; if (!err) err = e; }
     }
     if (!ok && r.mock && !tag) tag = '예시 답변';
-    if (!ok && r.chips && err) say = e2say(err);
+    if (!ok && r.fallback && err) say = e2say(err);
   }
   th.remove();
   const parts = sentences(say), first = parts.slice(0, 3).join(' '), rest = parts.slice(3).join(' ');
   addB('ai', first, rest, tag); history.unshift({ at, q: text, a: say });
   if (r.info) addInfoCard(r.info);
-  if (r.chips && !/Gemini|Claude/.test(tag)) { const c = document.createElement('div'); c.className = 'chips'; c.innerHTML = chipHtml(HELP_Q.slice(0, 4)); $('#log').appendChild(c); scrollLog(); }
   speak(first, null, tag === 'Gemini');
 }
 function ask(text) {
@@ -1049,7 +1046,6 @@ function go(id) {
 
 /* ---------- 이벤트 ---------- */
 $$('.mic').forEach(b => { b.innerHTML = ICONS; b.addEventListener('click', micTap); });
-$('#homeChips').innerHTML = chipHtml(HOME_Q);
 $('#helpChips').innerHTML = chipHtml(HELP_Q);
 document.addEventListener('click', e => {
   const g = e.target.closest('[data-go]'); if (g) { go(g.dataset.go); return; }
