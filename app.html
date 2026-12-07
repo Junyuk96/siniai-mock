@@ -190,6 +190,9 @@ h2{font-size:1.4rem;line-height:1.25;margin:6px 0 12px}
   <p class="sec">음성 인식 상태</p>
   <div class="field"><span class="lb">말씀 알아듣는 방식</span><div class="seg" data-set="aiStt"><button type="button" data-v="1">AI 받아쓰기</button><button type="button" data-v="0">휴대폰 음성 인식</button></div><p class="hint">AI 받아쓰기는 Gemini 키가 있을 때만 써요. 아이폰에서는 이 방식이 더 잘 돼요.</p></div>
   <p class="hint" id="micInfo"></p>
+  <p class="sec">음성 진단 기록</p>
+  <p class="hint">마이크가 잘 안 되면 이 부분을 화면 캡처해서 보내 주세요.</p>
+  <pre class="hint" id="diagLog" style="flex-shrink:0;white-space:pre-wrap;word-break:break-all;max-height:260px;overflow:auto;background:var(--line);padding:10px;border-radius:10px;font-size:.7rem">아직 기록이 없어요</pre>
   <p class="sec">AI 연결 (시연용)</p>
   <div class="field"><label for="keyIn">Gemini API 키</label><input id="keyIn" class="inp" type="password" autocomplete="off" placeholder="AI Studio에서 받은 키"><p class="hint">키는 이 기기의 브라우저에만 저장돼요. 시연이 끝나면 지워 주세요.</p></div>
   <div class="field"><label for="modelIn">AI 모델</label><input id="modelIn" class="inp" autocomplete="off"></div>
@@ -241,6 +244,14 @@ const ICONS = '<svg class="i i-mic" viewBox="0 0 24 24" fill="none" stroke="curr
   + '<svg class="i i-spk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
 
 let mode = 'idle', rec = null, noMic = false, voice = null, sid = 0, micErr = '없음';
+/* 진단 기록: 휴대폰에서 무슨 일이 있었는지 설정 화면에서 볼 수 있게 최근 40줄을 남긴다 */
+const diag = [];
+let lastTtsEnd = 0, ttsUsed = false;
+function dlog(msg) {
+  const d = new Date(), t = [d.getHours(), d.getMinutes(), d.getSeconds()].map(n => String(n).padStart(2, '0')).join(':');
+  diag.push(t + ' ' + msg); if (diag.length > 40) diag.shift();
+  const el = document.getElementById('diagLog'); if (el) el.textContent = diag.slice().reverse().join('\n');
+}
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const audio = new Audio(), ttsCache = new Map();
@@ -290,6 +301,7 @@ function haltAudio() {
   if (hasTTS && (speechSynthesis.speaking || speechSynthesis.pending)) { try { speechSynthesis.cancel(); } catch (e) {} }
 }
 function stopSpeak() {
+  if (mode === 'speak' || (hasTTS && (speechSynthesis.speaking || speechSynthesis.pending))) { lastTtsEnd = Date.now(); dlog('읽기 멈춤'); }
   sid++; haltAudio();
   if (claudeTTS) { try { claudeTTS.stop(); } catch (e) {} }
   if (mode === 'speak') setMode('idle');
@@ -313,11 +325,11 @@ function deviceSpeak(text, after, my) {
       const u = new SpeechSynthesisUtterance(text);
       u.lang = 'ko-KR'; u.rate = S.rate; u.volume = 1; if (voice) u.voice = voice;
       let started = false;
-      const end = () => { if (my !== sid) return; setMode('idle'); if (after) after(); };
+      const end = () => { lastTtsEnd = Date.now(); if (my !== sid) return; setMode('idle'); if (after) after(); };
       u.onstart = () => { started = true; };
       u.onend = end;
       u.onerror = e => { if (e && e.error && !/interrupted|canceled/.test(e.error)) { voiceErr = e.error; soundHint(); } end(); };
-      setMode('speak'); speechSynthesis.speak(u);
+      setMode('speak'); ttsUsed = true; lastTtsEnd = Date.now() + 60000; speechSynthesis.speak(u);
       /* 3초가 지나도 읽기 시작을 안 하면 막힌 것으로 보고 멈춘다 */
       setTimeout(() => {
         if (my === sid && !started && mode === 'speak' && !speechSynthesis.speaking) { voiceErr = '읽기가 시작되지 않음'; soundHint(); end(); }
@@ -493,7 +505,7 @@ function listen(tries) {
   if (rec) { const old = rec; rec = null; old._byUs = true; try { old.abort(); } catch (e) {} }
   let me;
   try { me = new Rec(); } catch (e) { noMicFallback(); return; }
-  rec = me;
+  rec = me; dlog('휴대폰 음성 인식 시작' + (tries ? ` (다시 ${tries})` : ''));
   me.lang = 'ko-KR'; me.interimResults = true; me.continuous = false; me.maxAlternatives = 1;
   const end = () => {
     if (ended) return; ended = true;
@@ -507,6 +519,7 @@ function listen(tries) {
       setTimeout(() => { if (mode === 'listen' && !rec) listen(tries + 1); }, 300 + tries * 400); return;
     }
     setMode('idle');
+    if (me._hang) { const m = '아이폰에서는 대답을 읽어 준 뒤 휴대폰 음성 인식이 멈춰요. 설정에 Gemini 키를 넣으면 AI가 대신 알아들어요. 지금은 글자로 입력해 주세요.'; $$('.notice').forEach(n => { n.textContent = m; n.hidden = false; }); toast(m); openType(); return; }
     if (me._byUs && (err === 'aborted' || !err) && !me._timeout) return;
     if (/not-allowed|service-not-allowed/.test(err)) { noMicFallback('마이크 사용이 허용되지 않았어요. 주소창 옆 자물쇠 버튼에서 마이크를 허용한 뒤 다시 눌러 주세요. 그동안은 글자로 입력할 수 있어요.'); return; }
     const MSG = {
@@ -538,8 +551,13 @@ function listen(tries) {
     lastT = t; setLive(t);
     clearTimeout(quietT); quietT = setTimeout(() => finish(false), 1500);
   };
-  me.onerror = e => { if (ended) return; err = e.error; micErr = e.error + ' (' + new Date().toLocaleTimeString() + ')'; };
+  me.onerror = e => { if (ended) return; err = e.error; micErr = e.error + ' (' + new Date().toLocaleTimeString() + ')'; dlog('음성 인식 오류: ' + e.error); };
   me.onend = end;
+  let heardAudio = false;
+  me.onaudiostart = () => { heardAudio = true; dlog('음성 인식: 마이크 소리 받기 시작'); };
+  me.onstart = () => dlog('음성 인식 시작됨');
+  /* 아이폰은 기기 목소리를 한 번 쓴 뒤 음성 인식이 아무 신호 없이 멈춘다. 4초 동안 아무 소식이 없으면 멈춘 것으로 보고 알린다 */
+  if (IOS && ttsUsed) setTimeout(() => { if (!ended && rec === me && !heardAudio && !lastT) { me._hang = true; err = 'ios-hang'; dlog('음성 인식이 멈춤(아이폰)'); finish(false); } }, 4000);
   $$('.notice').forEach(n => { n.hidden = true; });
   if (!tries) beep();
   setMode('listen');
@@ -588,6 +606,7 @@ function wireDict() {
   });
 }
 function micTap() {
+  dlog(`마이크 버튼 (상태: ${mode}, 방식: ${dict ? 'Claude' : useAIListen() ? 'AI' : Rec ? '휴대폰' : '없음'})`);
   if (mode === 'listen') {
     if (usingDict) { stopDict(); return; }
     if (recSess) { recSess.stop ? recSess.stop() : cancelAI(); return; }  /* AI 받아쓰기: 누르면 바로 끝내고 알아듣기 시작 */
@@ -622,42 +641,62 @@ function cancelAI() {
   sess.cancelled = true; recSess = null;
   if (sess.stop) sess.stop(); else setMode('idle');
 }
+/* 아이폰은 기기 목소리(speechSynthesis)가 말하는 동안과 끝난 뒤 1초쯤 마이크 소리를 0으로 만든다(WebKit 버그).
+   그래서 아이폰에서는 목소리가 멈춘 뒤 1.2초를 기다렸다가 마이크를 연다 */
+const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+/* 이미 닫힌 오디오 장치를 또 닫으면 오류가 나서, 열려 있을 때만 닫는다 */
+const closeCtx = c => { if (c && c.state !== 'closed') { try { const p = c.close(); if (p && p.catch) p.catch(() => {}); } catch (e) {} } };
+const MIC_OPTS = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } };
 function aiListen() {
-  /* 오디오 장치는 사람이 누른 그 순간에 깨워야 한다(아이폰 규칙). 그래서 기다리지 않고 바로 만든다 */
-  try { actx = actx || new AC(); if (actx.state !== 'running') actx.resume(); }
-  catch (e) { actx = null; if (Rec && !noMic) listen(0); else openType(); return; }
+  /* 오디오 장치는 사람이 누른 그 순간에 깨워야 한다(아이폰 규칙). 매번 새로 만들어서, 지난번에 꼬인 상태를 가져오지 않는다 */
+  let ctx;
+  try { closeCtx(actx); ctx = actx = new AC(); if (ctx.state !== 'running') ctx.resume(); }
+  catch (e) { actx = null; dlog('오디오 장치 만들기 실패: ' + (e && e.name)); if (Rec && !noMic) listen(0); else openType(); return; }
   const sess = { stop: null, cancelled: false };
   recSess = sess;
   $$('.notice').forEach(n => { n.hidden = true; });
-  beep(); setMode('listen'); setLive('');
-  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }).then(stream => {
+  beep(); setMode('listen');
+  const since = Math.max(0, Date.now() - lastTtsEnd), wait = IOS && ttsUsed && since < 1200 ? 1200 - since : 0;
+  dlog(`AI 듣기 시작 · 오디오 ${ctx.state} · ${wait}ms 기다림`);
+  setLive(wait ? '잠시만요' : '');
+  setTimeout(() => openMic(sess, ctx, 0), wait);
+}
+function openMic(sess, ctx, attempt) {
+  if (sess.cancelled || recSess !== sess) return;
+  navigator.mediaDevices.getUserMedia(MIC_OPTS).then(stream => {
     if (sess.cancelled || recSess !== sess) { stream.getTracks().forEach(t => t.stop()); return; }
-    capture(sess, stream);
+    const tr = stream.getAudioTracks()[0];
+    dlog(`마이크 열림(${attempt + 1}번째) · ${tr ? (tr.muted ? '음소거' : '켜짐') + '/' + tr.readyState : '트랙 없음'} · 오디오 ${ctx.state}`);
+    if (ctx.state !== 'running') { try { ctx.resume(); } catch (e) {} }
+    capture(sess, ctx, stream, attempt);
   }, e => {
     if (recSess !== sess) return;
     recSess = null;
     const name = (e && e.name) || '녹음 실패';
-    micErr = name + ' (' + nowT() + ')';
-    if (/NotAllowed|Security/.test(name)) { noMicFallback('마이크 사용이 허용되지 않았어요. 주소창 옆 자물쇠(또는 aA) 버튼에서 마이크를 허용한 뒤 다시 눌러 주세요. 그동안은 글자로 입력할 수 있어요.'); return; }
-    /* 녹음을 못 하면 휴대폰 음성 인식으로 넘어간다 */
+    micErr = name + ' (' + nowT() + ')'; dlog('마이크 열기 실패: ' + name);
+    if (/NotAllowed|Security/.test(name)) { noMicFallback('마이크 사용이 허용되지 않았어요. 주소창 왼쪽 aA 버튼 → 웹 사이트 설정에서 마이크를 허용한 뒤 다시 눌러 주세요. 그동안은 글자로 입력할 수 있어요.'); return; }
     setMode('idle');
-    if (Rec && !noMic) listen(0); else toast(`마이크를 켜지 못했어요. (오류: ${name})`);
+    if (Rec && !noMic && !IOS) listen(0); else toast(`마이크를 켜지 못했어요. 다시 눌러 주세요. (오류: ${name})`);
   });
 }
-function capture(sess, stream) {
-  const rate = actx.sampleRate, src = actx.createMediaStreamSource(stream), proc = actx.createScriptProcessor(4096, 1, 1);
+function capture(sess, ctx, stream, attempt) {
+  const rate = ctx.sampleRate, src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 1, 1);
   const chunks = [], startedAt = Date.now();
-  let total = 0, speechAt = -1, loudRun = 0, lastLoud = 0, peak = 0, ended = false;
-  const end = reason => {
-    if (ended) return; ended = true;
-    clearTimeout(maxT);
+  let total = 0, speechAt = -1, loudRun = 0, lastLoud = 0, peak = 0, frames = 0, ended = false;
+  const release = () => {
+    clearTimeout(maxT); clearTimeout(checkT);
     proc.onaudioprocess = null;
     try { src.disconnect(); proc.disconnect(); } catch (e) {}
-    stream.getTracks().forEach(t => t.stop());  /* 마이크를 바로 놓아야 아이폰에서 대답 소리가 스피커로 크게 나온다 */
-    try { actx.suspend(); } catch (e) {}
+    stream.getTracks().forEach(t => t.stop());  /* 마이크를 바로 놓아야 대답 소리가 스피커로 크게 나온다 */
+  };
+  const end = reason => {
+    if (ended) return; ended = true;
+    release();
+    closeCtx(ctx);
     if (recSess === sess) recSess = null;
+    dlog(`듣기 끝(${reason}) · ${((Date.now() - startedAt) / 1000).toFixed(1)}초 · 최대 소리 ${peak.toFixed(3)} · 말 ${speechAt >= 0 ? '있음' : '없음'}`);
     if (sess.cancelled) { setMode('idle'); setLive(''); return; }
-    /* 말소리를 못 찾았어도 소리가 조금이라도 있었으면 AI에게 맡겨 본다 */
+    /* 말소리를 못 찾았어도 소리가 조금이라도 있었으면 AI에게 맡겨 본다. 조용하면 AI가 '(없음)'이라고 답한다 */
     if (speechAt < 0 && (peak < 0.01 || total < rate * 0.4)) { noSpeech(reason); return; }
     const all = new Float32Array(total); let o = 0;
     chunks.forEach(c => { all.set(c, o); o += c.length; });
@@ -665,10 +704,33 @@ function capture(sess, stream) {
   };
   sess.stop = () => end('user');
   const maxT = setTimeout(() => end('max'), 15000);
+  /* 2초 뒤 점검: 소리 처리가 아예 안 돌면 녹음기(MediaRecorder)로 바꾸고, 소리가 전부 0이면 마이크를 다시 연다 */
+  const checkT = setTimeout(() => {
+    if (ended) return;
+    if (!frames) {
+      dlog(`소리 처리가 멈춰 있음(오디오 ${ctx.state}) → 녹음기로 바꿈`);
+      ended = true; clearTimeout(maxT); proc.onaudioprocess = null;
+      try { src.disconnect(); proc.disconnect(); } catch (e) {}
+      closeCtx(ctx);
+      recordFallback(sess, stream);
+    } else if (peak === 0) {
+      ended = true; release(); closeCtx(ctx);
+      if (attempt < 1) { dlog('마이크 소리가 전부 0 → 0.8초 뒤 다시 열기'); setTimeout(() => {
+        if (sess.cancelled || recSess !== sess) return;
+        let c2; try { c2 = actx = new AC(); c2.resume(); } catch (e) { c2 = null; }
+        if (c2) openMic(sess, c2, attempt + 1); else { recSess = null; noSpeech('mute'); }
+      }, 800); return; }
+      dlog('다시 열어도 마이크 소리가 0'); if (recSess === sess) recSess = null;
+      micErr = '마이크 무음 (' + nowT() + ')';
+      setMode('idle'); setLive('');
+      const msg = '마이크 소리가 들어오지 않아요. 잠시 뒤에 다시 눌러 주세요.';
+      toast(`${msg} (오류: 마이크 무음)`);
+    }
+  }, 2000);
   proc.onaudioprocess = e => {
     if (ended) return;
     const d = e.inputBuffer.getChannelData(0);
-    chunks.push(new Float32Array(d));
+    frames++; chunks.push(new Float32Array(d));
     let sum = 0; for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
     const rms = Math.sqrt(sum / d.length), now = Date.now();
     peak = Math.max(peak, rms);
@@ -677,13 +739,40 @@ function capture(sess, stream) {
     if (speechAt >= 0 && now - lastLoud > 1300) end('quiet');
     else if (speechAt < 0 && now - startedAt > 7000) end('nospeech');
   };
-  src.connect(proc); proc.connect(actx.destination);  /* 출력은 0(무음)이라 스피커로 나가지 않는다 */
+  src.connect(proc); proc.connect(ctx.destination);  /* 출력은 0(무음)이라 스피커로 나가지 않는다 */
   setLive('듣고 있어요. 말씀하세요');
+}
+/* 소리 처리(Web Audio)가 안 돌 때 쓰는 예비 방법: 녹음기로 녹음 → 다 말하면 버튼을 누르거나 8초 뒤 끝 → 글자로 바꾸기 */
+function recordFallback(sess, stream) {
+  let mr;
+  try { mr = new MediaRecorder(stream); }
+  catch (e) { dlog('녹음기도 실패: ' + (e && e.name)); stream.getTracks().forEach(t => t.stop()); if (recSess === sess) recSess = null; noSpeech('mute'); return; }
+  const parts = [];
+  mr.ondataavailable = e => { if (e.data && e.data.size) parts.push(e.data); };
+  mr.onstop = () => {
+    clearTimeout(tm); stream.getTracks().forEach(t => t.stop());
+    if (recSess === sess) recSess = null;
+    if (sess.cancelled) { setMode('idle'); setLive(''); return; }
+    const blob = new Blob(parts, { type: mr.mimeType || 'audio/mp4' });
+    dlog(`녹음기 끝 · ${Math.round(blob.size / 1024)}KB · ${blob.type}`);
+    if (blob.size < 2000) { noSpeech('nospeech'); return; }
+    /* 아이폰 녹음(mp4)을 16kHz 소리 데이터로 풀어서 같은 방법으로 보낸다. OfflineAudioContext는 스피커를 쓰지 않는다 */
+    const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+    blob.arrayBuffer().then(buf => new Promise((ok, no) => {
+      const oc = new OAC(1, 16000 * 20, 16000);
+      const pr = oc.decodeAudioData(buf, ok, no); if (pr && pr.then) pr.then(ok, no);
+    })).then(ab => transcribe(ab.getChannelData(0).subarray(0, Math.min(ab.length, ab.sampleRate * 20)), ab.sampleRate),
+      e => { dlog('녹음 풀기 실패: ' + (e && e.name)); setMode('idle'); setLive(''); toast('녹음을 읽지 못했어요. 다시 눌러 주세요. (오류: 녹음 변환)'); });
+  };
+  sess.stop = () => { if (mr.state !== 'inactive') mr.stop(); };
+  const tm = setTimeout(() => sess.stop(), 8000);
+  mr.start();
+  setLive('듣고 있어요. 다 말씀하시면 버튼을 한 번 더 눌러 주세요');
 }
 function noSpeech(reason) {
   setMode('idle'); setLive('');
   if (reason === 'user') return;  /* 직접 멈춘 거면 조용히 끝낸다 */
-  micErr = '말소리 없음 (' + nowT() + ')';
+  micErr = '말소리 없음 (' + nowT() + ')'; dlog('말소리 없음(' + reason + ')');
   const msg = '말씀이 들리지 않았어요. 버튼을 누르고 휴대폰 가까이에서 말씀해 주세요.';
   toast(msg); speak(msg);
 }
@@ -720,12 +809,12 @@ async function transcribe(f32, rate) {
     const said = clean(parts.filter(p => p.text && !p.thought).map(p => p.text).join(' ')).replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
     sttBusy = false; setLive('');
     if (!said || /^\(?\s*없음\s*\)?\.?$/.test(said) || said.length < 2 && !/[가-힣]/.test(said)) { noSpeech('empty'); return; }
-    micErr = '없음 (마지막 인식: ' + said.slice(0, 20) + ')';
+    micErr = '없음 (마지막 인식: ' + said.slice(0, 20) + ')'; dlog('AI 받아쓰기: ' + said.slice(0, 30));
     heard(said, 1);
   } catch (e) {
     sttBusy = false; setMode('idle'); setLive('');
     const code = (e && (e.status || e.name)) || '알 수 없음';
-    micErr = 'AI 받아쓰기 실패: ' + code + ' (' + nowT() + ')';
+    micErr = 'AI 받아쓰기 실패: ' + code + ' (' + nowT() + ')'; dlog(micErr);
     const msg = e && e.status === 429 ? '지금 AI 사용량이 많아서 알아듣지 못했어요. 잠시 뒤에 다시 말씀해 주세요.' : 'AI가 말씀을 알아듣지 못했어요. 다시 한 번 말씀해 주세요.';
     toast(`${msg} (오류: ${code})`); speak(msg);
   }
