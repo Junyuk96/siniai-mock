@@ -176,6 +176,9 @@ h2{font-size:1.4rem;line-height:1.25;margin:6px 0 12px}
   <div class="field"><span class="lb">말 속도</span><div class="seg" data-set="rate"><button type="button" data-v="0.85">느리게</button><button type="button" data-v="1">보통</button></div></div>
   <div class="field"><span class="lb">글씨 크기</span><div class="seg" data-set="xl"><button type="button" data-v="0">크게</button><button type="button" data-v="1">아주 크게</button></div></div>
   <div class="field"><span class="lb">첫 화면 인사 읽어 주기</span><div class="seg" data-set="greet"><button type="button" data-v="1">켜기</button><button type="button" data-v="0">끄기</button></div></div>
+  <p class="sec">소리 상태</p>
+  <p class="hint" id="voiceInfo"></p>
+  <button class="big" id="soundTest" type="button" style="margin-top:10px">소리 확인</button>
   <p class="sec">음성 인식 상태</p>
   <p class="hint" id="micInfo"></p>
   <p class="sec">AI 연결 (시연용)</p>
@@ -207,15 +210,16 @@ const hasTTS = 'speechSynthesis' in window;
 const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
 /* 시연용 자동 연결: 개인 시연 파일에서만 키를 채운다. 게시하거나 남에게 보내는 파일에는 비워 둔다. */
 const PRESET_KEY = '';
-const S = { name: '영자', rate: 0.85, xl: false, greet: true, key: PRESET_KEY, model: 'gemini-3.5-flash-lite', region: '서울', hq: !!PRESET_KEY, voiceName: 'Kore' };
+const S = { name: '영자', rate: 0.85, xl: false, greet: true, key: PRESET_KEY, model: 'gemini-3.5-flash-lite', region: '서울', hq: false, voiceName: 'Kore' };
 try { Object.assign(S, JSON.parse(localStorage.getItem('siniai-mock') || '{}')); } catch (e) {}
-if (!S.key && PRESET_KEY) { S.key = PRESET_KEY; S.hq = true; }
+if (!S.key && PRESET_KEY) S.key = PRESET_KEY;
+if (S.v !== 2) { S.hq = false; S.v = 2; }  /* 예전 연결 링크가 켜 둔 Gemini 목소리를 한 번 끈다 */
 if (S.model === 'gemini-3.8-flash') S.model = 'gemini-3.5-flash-lite';
 const save = () => { try { localStorage.setItem('siniai-mock', JSON.stringify(S)); } catch (e) {} };
 /* 연결 링크(주소 끝 #key=...)로 열면 키를 이 기기에만 저장하고 주소에서 지운다. # 뒤는 서버로 전송되지 않는다 */
 try {
   const m = location.hash.match(/(?:^#|&)key=([^&]+)/);
-  if (m) { S.key = decodeURIComponent(m[1]); S.hq = true; save(); history.replaceState(null, '', location.pathname + location.search); }
+  if (m) { S.key = decodeURIComponent(m[1]); save(); history.replaceState(null, '', location.pathname + location.search); }
 } catch (e) {}
 
 const alarms = [{ day: '오늘', time: '오후 2시', text: '병원 예약' }, { day: '내일', time: '오전 8시', text: '약 드시기' }];
@@ -254,9 +258,28 @@ function pickVoice() {
   const vs = speechSynthesis.getVoices();
   voice = vs.find(v => /^ko/i.test(v.lang)) || null;
 }
+let voiceErr = '없음', speechReady = false, audioReady = false, audioUnlocking = false, hinted = false, silentUrl = '';
+/* 휴대폰 브라우저는 사람이 화면을 누른 순간에만 소리를 처음 열어 준다. 첫 누름 때 무음으로 한 번 재생해 둔다 */
+function unlockAudio() {
+  if (hasTTS && !speechReady) {
+    try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); speechReady = true; } catch (e) {}
+  }
+  if (!audioReady && !audioUnlocking) {
+    try {
+      silentUrl = silentUrl || URL.createObjectURL(pcmToWav(new Uint8Array(4800), 24000));
+      audioUnlocking = true; audio.src = silentUrl;
+      const p = audio.play();
+      if (p && p.then) p.then(() => { audioReady = true; audioUnlocking = false; }, () => { audioUnlocking = false; }); else audioUnlocking = false;
+    } catch (e) { audioUnlocking = false; }
+  }
+}
+function soundHint() {
+  if (hinted) return; hinted = true;
+  toast('소리가 들리지 않으면 휴대폰 음량과 무음 모드를 확인해 주세요. 설정의 소리 확인으로 시험해 볼 수 있어요.');
+}
 function haltAudio() {
-  try { audio.pause(); } catch (e) {}
-  if (hasTTS) { try { speechSynthesis.cancel(); } catch (e) {} }
+  if (!audioUnlocking) { try { audio.pause(); } catch (e) {} }
+  if (hasTTS && (speechSynthesis.speaking || speechSynthesis.pending)) { try { speechSynthesis.cancel(); } catch (e) {} }
 }
 function stopSpeak() {
   sid++; haltAudio();
@@ -276,14 +299,25 @@ function claudeSpeak(text, after, my) {
 const baseSpeak = (text, after, my) => (claudeTTS ? claudeSpeak : deviceSpeak)(text, after, my);
 function deviceSpeak(text, after, my) {
   if (!hasTTS) { setMode('idle'); if (after) after(); return; }
-  try {
-    speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'ko-KR'; u.rate = S.rate; if (voice) u.voice = voice;
-    const end = () => { if (my !== sid) return; setMode('idle'); if (after) after(); };
-    u.onend = end; u.onerror = end;
-    setMode('speak'); speechSynthesis.speak(u);
-  } catch (e) { setMode('idle'); }
+  const go = () => {
+    if (my !== sid) return;
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ko-KR'; u.rate = S.rate; u.volume = 1; if (voice) u.voice = voice;
+      let started = false;
+      const end = () => { if (my !== sid) return; setMode('idle'); if (after) after(); };
+      u.onstart = () => { started = true; };
+      u.onend = end;
+      u.onerror = e => { if (e && e.error && !/interrupted|canceled/.test(e.error)) { voiceErr = e.error; soundHint(); } end(); };
+      setMode('speak'); speechSynthesis.speak(u);
+      /* 3초가 지나도 읽기 시작을 안 하면 막힌 것으로 보고 멈춘다 */
+      setTimeout(() => {
+        if (my === sid && !started && mode === 'speak' && !speechSynthesis.speaking) { voiceErr = '읽기가 시작되지 않음'; soundHint(); end(); }
+      }, 3000);
+    } catch (e) { setMode('idle'); }
+  };
+  /* 멈추자마자 바로 읽으면 소리가 안 나는 브라우저가 있어서, 멈춘 뒤 잠깐 기다렸다 읽는다 */
+  if (speechSynthesis.speaking || speechSynthesis.pending) { try { speechSynthesis.cancel(); } catch (e) {} setTimeout(go, 150); } else go();
 }
 /* hq가 true이고 설정에서 'Gemini 목소리'를 켰으면 Gemini TTS로 읽는다. 실패하면 기기 목소리로 대신 읽는다. */
 function speak(text, after, hq) {
@@ -294,9 +328,9 @@ function speak(text, after, hq) {
   ttsUrl(text).then(url => {
     if (my !== sid) return;
     audio.onended = () => { if (my !== sid) return; setMode('idle'); if (after) after(); };
-    audio.onerror = fallback;
+    audio.onerror = () => { voiceErr = 'Gemini 음성 재생 실패'; fallback(); };
     audio.src = url; setMode('speak');
-    const p = audio.play(); if (p && p.catch) p.catch(fallback);
+    const p = audio.play(); if (p && p.catch) p.catch(() => { voiceErr = 'Gemini 음성 재생이 막힘'; fallback(); });
   }).catch(e => { console.warn('Gemini TTS 실패, 기기 목소리로 읽어요', e); fallback(); });
 }
 
@@ -734,6 +768,7 @@ function renderHistory() {
 }
 function renderSettings() {
   $('#micInfo').textContent = `이 브라우저의 음성 인식: ${dict ? 'Claude 받아쓰기 사용' : Rec ? '지원됨' : '지원 안 됨 (크롬이나 사파리 최신 버전에서 열어 주세요)'} · 마지막 오류: ${micErr}`;
+  $('#voiceInfo').textContent = `읽어 주는 목소리: ${S.hq && S.key ? 'Gemini 목소리' : claudeTTS ? 'Claude 목소리' : hasTTS ? (voice ? '기기 목소리 (' + voice.name + ')' : '기기 목소리 (한국어 목소리를 못 찾음)') : '이 브라우저는 읽어 주기를 지원하지 않음'} · 마지막 오류: ${voiceErr}`;
   $('#nameIn').value = S.name; $('#keyIn').value = S.key; $('#modelIn').value = S.model; $('#regionIn').value = S.region;
   $$('.seg').forEach(g => {
     const k = g.dataset.set, cur = k === 'rate' ? String(S.rate) : k === 'voiceName' ? S.voiceName : (S[k] ? '1' : '0');
@@ -809,6 +844,10 @@ $$('.seg').forEach(g => g.addEventListener('click', e => {
 }));
 const bindText = (sel, key, def) => $(sel).addEventListener('input', e => { S[key] = e.target.value.trim() || def; save(); });
 bindText('#keyIn', 'key', ''); bindText('#modelIn', 'model', 'gemini-3.8-flash'); bindText('#regionIn', 'region', '서울');
+$('#soundTest').addEventListener('click', () => {
+  speak('소리가 잘 들리시나요? 이 목소리로 대답해 드릴게요.', () => renderSettings(), true);
+  setTimeout(renderSettings, 3500);
+});
 $('#testBtn').addEventListener('click', async () => {
   const out = $('#testOut');
   if (!S.key) { out.textContent = '먼저 Gemini API 키를 넣어 주세요.'; return; }
@@ -819,10 +858,10 @@ $('#testBtn').addEventListener('click', async () => {
   } catch (e) { out.textContent = '연결 실패: ' + friendly(e) + ' (' + (e.message || e.name) + ')'; }
   chatHist = [];
 });
+document.addEventListener('click', unlockAudio, true);
+document.addEventListener('keydown', unlockAudio, true);
 $('#startBtn').addEventListener('click', () => {
   $('#start').hidden = true; renderHome();
-  /* 휴대폰 브라우저는 사용자가 누른 순간에만 소리 재생을 허락하므로, 시작할 때 무음을 한 번 재생해 둔다 */
-  try { audio.src = URL.createObjectURL(pcmToWav(new Uint8Array(4800), 24000)); const p = audio.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
   if (S.greet) speak(`${S.name} 님, 안녕하세요. 궁금한 게 있으면 가운데 버튼을 누르고 말씀하세요.`);
 });
 if (hasTTS) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
