@@ -176,6 +176,8 @@ h2{font-size:1.4rem;line-height:1.25;margin:6px 0 12px}
   <div class="field"><span class="lb">말 속도</span><div class="seg" data-set="rate"><button type="button" data-v="0.85">느리게</button><button type="button" data-v="1">보통</button></div></div>
   <div class="field"><span class="lb">글씨 크기</span><div class="seg" data-set="xl"><button type="button" data-v="0">크게</button><button type="button" data-v="1">아주 크게</button></div></div>
   <div class="field"><span class="lb">첫 화면 인사 읽어 주기</span><div class="seg" data-set="greet"><button type="button" data-v="1">켜기</button><button type="button" data-v="0">끄기</button></div></div>
+  <p class="sec">음성 인식 상태</p>
+  <p class="hint" id="micInfo"></p>
   <p class="sec">AI 연결 (시연용)</p>
   <div class="field"><label for="keyIn">Gemini API 키</label><input id="keyIn" class="inp" type="password" autocomplete="off" placeholder="AI Studio에서 받은 키"><p class="hint">키는 이 기기의 브라우저에만 저장돼요. 시연이 끝나면 지워 주세요.</p></div>
   <div class="field"><label for="modelIn">AI 모델</label><input id="modelIn" class="inp" autocomplete="off"></div>
@@ -226,7 +228,7 @@ const ICONS = '<svg class="i i-mic" viewBox="0 0 24 24" fill="none" stroke="curr
   + '<svg class="i i-dots" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>'
   + '<svg class="i i-spk" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/></svg>';
 
-let mode = 'idle', rec = null, noMic = false, voice = null, sid = 0;
+let mode = 'idle', rec = null, noMic = false, voice = null, sid = 0, micErr = '없음';
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const audio = new Audio(), ttsCache = new Map();
@@ -426,23 +428,17 @@ async function ttsUrl(text) {
   ttsCache.set(k, url);
   return url;
 }
+/* 듣기 시작 신호는 진동만 쓴다. 소리를 내면 휴대폰(특히 아이폰)에서 마이크와 부딪쳐 인식이 안 될 수 있다 */
 function beep() {
-  try {
-    const A = window.AudioContext || window.webkitAudioContext;
-    const c = beep.c || (beep.c = new A());
-    const o = c.createOscillator(), g = c.createGain();
-    o.frequency.value = 880; g.gain.value = 0.08; o.connect(g); g.connect(c.destination);
-    o.start(); o.stop(c.currentTime + 0.12);
-  } catch (e) {}
   try { if (navigator.vibrate) navigator.vibrate(60); } catch (e) {}
 }
 function openType() {
   $$('.typeform').forEach(f => { f.hidden = false; });
   const inp = $('.view.on .typeform input'); if (inp) inp.focus();
 }
-function noMicFallback() {
-  noMic = true; setMode('idle'); openType();
-  const msg = '이 화면에서는 마이크를 쓸 수 없어요. 글자로 입력하거나 추천 질문을 눌러 보세요.';
+function noMicFallback(custom) {
+  noMic = !custom; setMode('idle'); openType();
+  const msg = custom || '이 화면에서는 마이크를 쓸 수 없어요. 글자로 입력하거나 추천 질문을 눌러 보세요.';
   $$('.notice').forEach(n => { n.textContent = msg; n.hidden = false; });
   speak(msg);
 }
@@ -458,15 +454,25 @@ function listen() {
     }
     lastT = t; setLive(t);
   };
-  rec.onerror = e => { err = e.error; };
+  rec.onerror = e => { err = e.error; micErr = e.error + ' (' + new Date().toLocaleTimeString() + ')'; };
   rec.onend = () => {
     rec = null;
     const said = (finalT || lastT).trim();
-    if (said) { heard(said, finalT ? conf : 1); return; }
+    if (said) { micErr = '없음 (마지막 인식: ' + said.slice(0, 20) + ')'; heard(said, finalT ? conf : 1); return; }
     setMode('idle');
-    if (/not-allowed|service-not-allowed|audio-capture/.test(err)) { noMicFallback(); return; }
-    if (err !== 'aborted') speak('말씀이 없으셔서 멈췄어요. 다시 누르고 말씀하세요.');
+    if (err === 'aborted') return;
+    if (/not-allowed|service-not-allowed/.test(err)) { noMicFallback('마이크 사용이 허용되지 않았어요. 주소창 옆 자물쇠 버튼에서 마이크를 허용한 뒤 다시 눌러 주세요. 그동안은 글자로 입력할 수 있어요.'); return; }
+    const MSG = {
+      'audio-capture': '마이크를 쓸 수 없어요. 다른 앱이 마이크를 쓰고 있지 않은지 확인해 주세요.',
+      'network': '음성 인식에는 인터넷이 필요해요. 연결을 확인하고 다시 눌러 주세요.',
+      'language-not-supported': '이 휴대폰에서는 한국어 음성 인식을 쓸 수 없어요. 글자로 입력해 주세요.',
+      'no-speech': '말씀이 들리지 않았어요. 버튼을 누르고 바로, 휴대폰 가까이에서 말씀해 주세요.'
+    };
+    const msg = MSG[err] || '말씀이 들리지 않았어요. 버튼을 누르고 바로, 휴대폰 가까이에서 말씀해 주세요.';
+    toast(msg); speak(msg);
+    if (err === 'language-not-supported') openType();
   };
+  $$('.notice').forEach(n => { n.hidden = true; });
   beep(); setMode('listen');
   try { rec.start(); } catch (e) { rec = null; noMicFallback(); }
 }
@@ -497,8 +503,7 @@ function wireDict() {
 }
 function micTap() {
   if (mode === 'listen') { if (usingDict) { stopDict(); return; } try { if (rec) rec.stop(); } catch (e) {} return; }
-  if (mode === 'speak') { stopSpeak(); return; }
-  if (mode === 'think') { if (busy) toast('앞 질문에 대답하고 있어요. 잠시만 기다려 주세요.'); else stopSpeak(); return; }
+  if (mode === 'think' && busy) { toast('앞 질문에 대답하고 있어요. 잠시만 기다려 주세요.'); return; }
   if (!dict && (!Rec || noMic)) { openType(); if (!Rec && !noMic) noMicFallback(); return; }
   startListening();
 }
@@ -728,6 +733,7 @@ function renderHistory() {
   $('#histList').innerHTML = history.length ? history.map((h, i) => `<li class="item"><div><span class="who">${esc(h.at)}</span><span class="tm">${esc(h.q)}</span>${esc(h.a)}</div><div class="ctl"><button type="button" data-h="${i}">다시 듣기</button></div></li>`).join('') : '<li class="empty">아직 나눈 대화가 없어요</li>';
 }
 function renderSettings() {
+  $('#micInfo').textContent = `이 브라우저의 음성 인식: ${dict ? 'Claude 받아쓰기 사용' : Rec ? '지원됨' : '지원 안 됨 (크롬이나 사파리 최신 버전에서 열어 주세요)'} · 마지막 오류: ${micErr}`;
   $('#nameIn').value = S.name; $('#keyIn').value = S.key; $('#modelIn').value = S.model; $('#regionIn').value = S.region;
   $$('.seg').forEach(g => {
     const k = g.dataset.set, cur = k === 'rate' ? String(S.rate) : k === 'voiceName' ? S.voiceName : (S[k] ? '1' : '0');
