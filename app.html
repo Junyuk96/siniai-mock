@@ -188,6 +188,7 @@ h2{font-size:1.4rem;line-height:1.25;margin:6px 0 12px}
   <p class="hint" id="voiceInfo"></p>
   <button class="big" id="soundTest" type="button" style="margin-top:10px">소리 확인</button>
   <p class="sec">음성 인식 상태</p>
+  <div class="field"><span class="lb">말씀 알아듣는 방식</span><div class="seg" data-set="aiStt"><button type="button" data-v="1">AI 받아쓰기</button><button type="button" data-v="0">휴대폰 음성 인식</button></div><p class="hint">AI 받아쓰기는 Gemini 키가 있을 때만 써요. 아이폰에서는 이 방식이 더 잘 돼요.</p></div>
   <p class="hint" id="micInfo"></p>
   <p class="sec">AI 연결 (시연용)</p>
   <div class="field"><label for="keyIn">Gemini API 키</label><input id="keyIn" class="inp" type="password" autocomplete="off" placeholder="AI Studio에서 받은 키"><p class="hint">키는 이 기기의 브라우저에만 저장돼요. 시연이 끝나면 지워 주세요.</p></div>
@@ -218,7 +219,7 @@ const hasTTS = 'speechSynthesis' in window;
 const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
 /* 시연용 자동 연결: 개인 시연 파일에서만 키를 채운다. 게시하거나 남에게 보내는 파일에는 비워 둔다. */
 const PRESET_KEY = '';
-const S = { name: '영자', rate: 0.85, xl: false, greet: true, key: PRESET_KEY, model: 'gemini-3.5-flash-lite', region: '서울', hq: false, voiceName: 'Kore' };
+const S = { name: '영자', rate: 0.85, xl: false, greet: true, key: PRESET_KEY, model: 'gemini-3.5-flash-lite', region: '서울', hq: false, voiceName: 'Kore', aiStt: true };
 try { Object.assign(S, JSON.parse(localStorage.getItem('siniai-mock') || '{}')); } catch (e) {}
 if (!S.key && PRESET_KEY) S.key = PRESET_KEY;
 if (S.v !== 2) { S.hq = false; S.v = 2; }  /* 예전 연결 링크가 켜 둔 Gemini 목소리를 한 번 끈다 */
@@ -589,11 +590,12 @@ function wireDict() {
 function micTap() {
   if (mode === 'listen') {
     if (usingDict) { stopDict(); return; }
+    if (recSess) { recSess.stop ? recSess.stop() : cancelAI(); return; }  /* AI 받아쓰기: 누르면 바로 끝내고 알아듣기 시작 */
     if (rec && rec._finish) rec._finish(false); else setMode('idle');  /* 다시 시도 대기 중이면 그냥 멈춘다 */
     return;
   }
-  if (mode === 'think' && busy) { toast('앞 질문에 대답하고 있어요. 잠시만 기다려 주세요.'); return; }
-  if (!dict && (!Rec || noMic)) { openType(); if (!Rec && !noMic) noMicFallback(); return; }
+  if (mode === 'think' && (busy || sttBusy)) { toast('앞 말씀을 알아듣고 있어요. 잠시만 기다려 주세요.'); return; }
+  if (!dict && !useAIListen() && (!Rec || noMic)) { openType(); if (!Rec && !noMic) noMicFallback(); return; }
   startListening();
 }
 /* 마이크는 누른 그 순간에 바로 켠다. 기다렸다 켜면 '사람이 누른 것'으로 인정하지 않는 폰이 있다.
@@ -601,8 +603,132 @@ function micTap() {
 function startListening() {
   stopSpeak();
   if (dict && !noMic) { listenDict(0); return; }
+  if (useAIListen()) { aiListen(); return; }
   if (!Rec || noMic) { openType(); return; }
   listen(0);
+}
+
+/* ---------- AI 받아쓰기: 휴대폰 음성 인식 대신, 녹음해서 Gemini가 글자로 바꾼다 ----------
+   아이폰(사파리·크롬 모두 같은 엔진)은 소리를 한 번 읽어 준 뒤에는 휴대폰 음성 인식이 '듣는 중'에서 멈춰 버린다.
+   마이크 녹음(getUserMedia)은 이 문제를 피할 수 있어서, Gemini 키가 있으면 이 방식을 쓴다.
+   순서: 녹음 → 말이 끝나면(1.3초 조용) 자동 멈춤 → 16kHz WAV로 줄임 → Gemini에 보내 글자로 받기 → heard() */
+const AC = window.AudioContext || window.webkitAudioContext;
+const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && AC);
+let actx = null, recSess = null, sttBusy = false;
+const useAIListen = () => !!(S.key && S.aiStt && canRecord && !dict);
+const nowT = () => new Date().toLocaleTimeString();
+function cancelAI() {
+  const sess = recSess; if (!sess) return;
+  sess.cancelled = true; recSess = null;
+  if (sess.stop) sess.stop(); else setMode('idle');
+}
+function aiListen() {
+  /* 오디오 장치는 사람이 누른 그 순간에 깨워야 한다(아이폰 규칙). 그래서 기다리지 않고 바로 만든다 */
+  try { actx = actx || new AC(); if (actx.state !== 'running') actx.resume(); }
+  catch (e) { actx = null; if (Rec && !noMic) listen(0); else openType(); return; }
+  const sess = { stop: null, cancelled: false };
+  recSess = sess;
+  $$('.notice').forEach(n => { n.hidden = true; });
+  beep(); setMode('listen'); setLive('');
+  navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }).then(stream => {
+    if (sess.cancelled || recSess !== sess) { stream.getTracks().forEach(t => t.stop()); return; }
+    capture(sess, stream);
+  }, e => {
+    if (recSess !== sess) return;
+    recSess = null;
+    const name = (e && e.name) || '녹음 실패';
+    micErr = name + ' (' + nowT() + ')';
+    if (/NotAllowed|Security/.test(name)) { noMicFallback('마이크 사용이 허용되지 않았어요. 주소창 옆 자물쇠(또는 aA) 버튼에서 마이크를 허용한 뒤 다시 눌러 주세요. 그동안은 글자로 입력할 수 있어요.'); return; }
+    /* 녹음을 못 하면 휴대폰 음성 인식으로 넘어간다 */
+    setMode('idle');
+    if (Rec && !noMic) listen(0); else toast(`마이크를 켜지 못했어요. (오류: ${name})`);
+  });
+}
+function capture(sess, stream) {
+  const rate = actx.sampleRate, src = actx.createMediaStreamSource(stream), proc = actx.createScriptProcessor(4096, 1, 1);
+  const chunks = [], startedAt = Date.now();
+  let total = 0, speechAt = -1, loudRun = 0, lastLoud = 0, peak = 0, ended = false;
+  const end = reason => {
+    if (ended) return; ended = true;
+    clearTimeout(maxT);
+    proc.onaudioprocess = null;
+    try { src.disconnect(); proc.disconnect(); } catch (e) {}
+    stream.getTracks().forEach(t => t.stop());  /* 마이크를 바로 놓아야 아이폰에서 대답 소리가 스피커로 크게 나온다 */
+    try { actx.suspend(); } catch (e) {}
+    if (recSess === sess) recSess = null;
+    if (sess.cancelled) { setMode('idle'); setLive(''); return; }
+    /* 말소리를 못 찾았어도 소리가 조금이라도 있었으면 AI에게 맡겨 본다 */
+    if (speechAt < 0 && (peak < 0.01 || total < rate * 0.4)) { noSpeech(reason); return; }
+    const all = new Float32Array(total); let o = 0;
+    chunks.forEach(c => { all.set(c, o); o += c.length; });
+    transcribe(all.subarray(Math.max(0, (speechAt < 0 ? 0 : speechAt) - Math.round(rate * 0.3))), rate);
+  };
+  sess.stop = () => end('user');
+  const maxT = setTimeout(() => end('max'), 15000);
+  proc.onaudioprocess = e => {
+    if (ended) return;
+    const d = e.inputBuffer.getChannelData(0);
+    chunks.push(new Float32Array(d));
+    let sum = 0; for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
+    const rms = Math.sqrt(sum / d.length), now = Date.now();
+    peak = Math.max(peak, rms);
+    if (rms > 0.02) { loudRun++; lastLoud = now; if (speechAt < 0 && loudRun >= 2) speechAt = Math.max(0, total - d.length); } else loudRun = 0;
+    total += d.length;
+    if (speechAt >= 0 && now - lastLoud > 1300) end('quiet');
+    else if (speechAt < 0 && now - startedAt > 7000) end('nospeech');
+  };
+  src.connect(proc); proc.connect(actx.destination);  /* 출력은 0(무음)이라 스피커로 나가지 않는다 */
+  setLive('듣고 있어요. 말씀하세요');
+}
+function noSpeech(reason) {
+  setMode('idle'); setLive('');
+  if (reason === 'user') return;  /* 직접 멈춘 거면 조용히 끝낸다 */
+  micErr = '말소리 없음 (' + nowT() + ')';
+  const msg = '말씀이 들리지 않았어요. 버튼을 누르고 휴대폰 가까이에서 말씀해 주세요.';
+  toast(msg); speak(msg);
+}
+/* 44.1/48kHz 녹음을 16kHz 한 채널로 줄인다. 말소리 인식에는 충분하고 보내는 크기가 3분의 1로 준다 */
+function toWav16k(f32, rate) {
+  const out = Math.min(rate, 16000), ratio = rate / out, n = Math.floor(f32.length / ratio), pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.max(a + 1, Math.floor((i + 1) * ratio));
+    let sum = 0; for (let j = a; j < b && j < f32.length; j++) sum += f32[j];
+    pcm[i] = Math.max(-1, Math.min(1, sum / (b - a))) * 0x7fff;
+  }
+  return pcmToWav(new Uint8Array(pcm.buffer), out);
+}
+const blobB64 = blob => new Promise((ok, no) => { const fr = new FileReader(); fr.onload = () => ok(String(fr.result).split(',')[1]); fr.onerror = no; fr.readAsDataURL(blob); });
+/* 조용한 녹음을 보내면 AI가 없는 말을 지어낼 수 있어서, 말이 없으면 '(없음)'이라고만 쓰게 한다 */
+const STT_ASK = '이 녹음은 한국 어르신이 AI 비서에게 한 말이야. 사람이 또렷하게 한 말이 있으면 그 말을 한국어 글자로 그대로 받아 적어. 받아 적은 문장만 쓰고 설명이나 따옴표는 쓰지 마. 조용하거나 잡음뿐이라 알아들을 말이 없으면 지어내지 말고 정확히 "(없음)"이라고만 써.';
+async function transcribe(f32, rate) {
+  sttBusy = true; setMode('think'); setLive('말씀을 알아듣고 있어요');
+  try {
+    const b64 = await blobB64(toWav16k(f32, rate));
+    const base = { contents: [{ role: 'user', parts: [{ inline_data: { mime_type: 'audio/wav', data: b64 } }, { text: STT_ASK }] }], generationConfig: { temperature: 0, maxOutputTokens: 256 } };
+    const full = { ...base, generationConfig: { ...base.generationConfig, thinkingConfig: { thinkingLevel: 'low' } } };
+    let data = null, last = null;
+    for (const m of [...new Set([S.model, ...MODELS])]) {
+      const path = `models/${encodeURIComponent(m)}:generateContent`;
+      try { data = await gemini(path, full, 15000); break; }
+      catch (e) {
+        last = e; if (!e.status || badKey(e)) break;
+        if (e.status === 400) { try { data = await gemini(path, base, 15000); break; } catch (e2) { last = e2; if (badKey(e2)) break; } }
+      }
+    }
+    if (!data) throw last || new Error('응답 없음');
+    const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
+    const said = clean(parts.filter(p => p.text && !p.thought).map(p => p.text).join(' ')).replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
+    sttBusy = false; setLive('');
+    if (!said || /^\(?\s*없음\s*\)?\.?$/.test(said) || said.length < 2 && !/[가-힣]/.test(said)) { noSpeech('empty'); return; }
+    micErr = '없음 (마지막 인식: ' + said.slice(0, 20) + ')';
+    heard(said, 1);
+  } catch (e) {
+    sttBusy = false; setMode('idle'); setLive('');
+    const code = (e && (e.status || e.name)) || '알 수 없음';
+    micErr = 'AI 받아쓰기 실패: ' + code + ' (' + nowT() + ')';
+    const msg = e && e.status === 429 ? '지금 AI 사용량이 많아서 알아듣지 못했어요. 잠시 뒤에 다시 말씀해 주세요.' : 'AI가 말씀을 알아듣지 못했어요. 다시 한 번 말씀해 주세요.';
+    toast(`${msg} (오류: ${code})`); speak(msg);
+  }
 }
 
 /* ---------- 확인 시트 ---------- */
@@ -1020,7 +1146,7 @@ function renderHistory() {
   $('#histList').innerHTML = history.length ? history.map((h, i) => `<li class="item"><div><span class="who">${esc(h.at)}</span><span class="tm">${esc(h.q)}</span>${esc(h.a)}</div><div class="ctl"><button type="button" data-h="${i}">다시 듣기</button></div></li>`).join('') : '<li class="empty">아직 나눈 대화가 없어요</li>';
 }
 function renderSettings() {
-  $('#micInfo').textContent = `이 브라우저의 음성 인식: ${dict ? 'Claude 받아쓰기 사용' : Rec ? '지원됨' : '지원 안 됨 (크롬이나 사파리 최신 버전에서 열어 주세요)'} · 마지막 오류: ${micErr}`;
+  $('#micInfo').textContent = `지금 쓰는 방식: ${dict ? 'Claude 받아쓰기' : useAIListen() ? 'AI 받아쓰기 (Gemini)' : Rec ? '휴대폰 음성 인식' : '음성 인식 지원 안 됨 (크롬이나 사파리 최신 버전에서 열어 주세요)'} · 마지막 오류: ${micErr}`;
   $('#voiceInfo').textContent = `읽어 주는 목소리: ${S.hq && S.key ? 'Gemini 목소리' : claudeTTS ? 'Claude 목소리' : hasTTS ? (voice ? '기기 목소리 (' + voice.name + ')' : '기기 목소리 (한국어 목소리를 못 찾음)') : '이 브라우저는 읽어 주기를 지원하지 않음'} · 마지막 오류: ${voiceErr}`;
   $('#nameIn').value = S.name; $('#keyIn').value = S.key; $('#modelIn').value = S.model; $('#regionIn').value = S.region;
   $$('.seg').forEach(g => {
@@ -1033,6 +1159,7 @@ function go(id) {
   if (mode === 'listen') {
     if (rec) { const r = rec; rec = null; r._byUs = true; try { r.abort(); } catch (e) {} }
     if (usingDict) stopDict();
+    if (recSess) cancelAI();
     setMode('idle');
   }
   closeSheet();
@@ -1095,6 +1222,7 @@ $$('.seg').forEach(g => g.addEventListener('click', e => {
   if (k === 'greet') S.greet = v === '1';
   if (k === 'hq') S.hq = v === '1';
   if (k === 'voiceName') S.voiceName = v;
+  if (k === 'aiStt') S.aiStt = v === '1';
   save(); renderSettings();
 }));
 const bindText = (sel, key, def) => $(sel).addEventListener('input', e => { S[key] = e.target.value.trim() || def; save(); });
