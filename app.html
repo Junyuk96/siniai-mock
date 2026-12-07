@@ -238,7 +238,7 @@ try {
 const alarms = [{ day: '내일', time: '오전 8시', text: '약 드시기' }];
 const family = [{ rel: '큰딸', name: '김민지', tel: '010-1234-5678' }, { rel: '아들', name: '김민수', tel: '010-2345-6789' }, { rel: '며느리', name: '박지은', tel: '010-3456-7890' }];
 const history = [];
-const HELP_Q = ['오늘 날씨 어때?', '근처 복지관 행사 뭐 있어?', '어르신이 받을 수 있는 복지 뭐 있어?', '내일 오전 10시에 병원 예약해줘', '내일 아침 8시에 약 알려줘', '딸한테 전화해줘', '통장 비밀번호를 잊어버렸어', '택시 불러줘'];
+const HELP_Q = ['배고파, 국밥 먹고 싶어', '어깨가 아파', '전구가 필요해', '관리비 내줘', '택시 불러줘', '근처 복지관 행사 뭐 있어?', '내일 아침 8시에 약 알려줘', '딸한테 전화해줘'];
 const LABEL = { idle: '누르고 말씀하세요', listen: '듣고 있어요', think: '잠시만요, 생각 중이에요', speak: '말하는 중 · 누르면 멈춰요' };
 const ICONS = '<svg class="i i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>'
   + '<svg class="i i-dots" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>'
@@ -307,6 +307,7 @@ function soundHint() {
   toast('소리가 들리지 않으면 휴대폰 음량과 무음 모드를 확인해 주세요. 설정의 소리 확인으로 시험해 볼 수 있어요.');
 }
 function haltAudio() {
+  if (streamAbort) { try { streamAbort.abort(); } catch (e) {} streamAbort = null; }
   if (!audioUnlocking) { try { audio.pause(); } catch (e) {} }
   if (hasTTS && (speechSynthesis.speaking || speechSynthesis.pending)) { try { speechSynthesis.cancel(); } catch (e) {} }
 }
@@ -356,16 +357,95 @@ function speak(text, after, hq) {
   const my = ++sid; haltAudio();
   const fix = voiceFix();
   if (!fix && !(hq && S.hq && S.key)) { baseSpeak(text, after, my); return; }
-  setMode('think');
+  setMode('speak');
+  const done = () => { lastTtsEnd = Date.now(); if (my !== sid) return; setMode('idle'); if (after) after(); };
   /* 마이크 보호 중에는 AI 목소리가 실패해도 기기 목소리로 넘어가지 않는다(넘어가면 마이크가 또 막힌다). 글자는 화면에 있다 */
-  const fallback = () => { if (my !== sid) return; if (fix) { dlog('AI 목소리 실패 → 소리 없이 넘어감'); setMode('idle'); if (after) after(); } else baseSpeak(text, after, my); };
-  ttsUrl(text).then(url => {
-    if (my !== sid) return;
-    audio.onended = () => { lastTtsEnd = Date.now(); if (my !== sid) return; setMode('idle'); if (after) after(); };
-    audio.onerror = () => { voiceErr = 'Gemini 음성 재생 실패'; fallback(); };
-    audio.src = url; setMode('speak');
-    const p = audio.play(); if (p && p.catch) p.catch(() => { voiceErr = 'Gemini 음성 재생이 막힘'; fallback(); });
-  }).catch(e => { console.warn('Gemini TTS 실패, 기기 목소리로 읽어요', e); fallback(); });
+  const fallback = () => { if (my !== sid) return; if (fix) { dlog('AI 목소리 실패 → 소리 없이 넘어감'); done(); } else baseSpeak(text, after, my); };
+  streamSpeak(text, my).then(ok => { if (my !== sid) return; if (ok) done(); else fallback(); }, e => { dlog('AI 목소리 오류: ' + (e && e.name)); fallback(); });
+}
+/* ---------- AI 목소리를 '받는 대로' 읽기 (스트리밍) ----------
+   예전에는 목소리 파일을 다 만든 뒤에 받아서 4~6초를 기다렸다.
+   이제 Gemini가 목소리를 조금씩 보내 주는 방식(streamGenerateContent)으로 받아서, 1초 분량이 모이면 바로 틀고
+   다음 조각은 말이 잠깐 쉬는 곳에서 잘라 이어서 튼다. 처음 소리까지 1초 안팎이다.
+   재생은 <audio> 하나로 순서대로 한다(아이폰에서 마이크를 막지 않는 방법). */
+const TTS_STREAM = ['gemini-3.8-flash-tts', 'gemini-3.1-flash-tts-preview', 'gemini-3.8-flash-lite-tts'];
+let streamAbort = null;
+function b64bytes(str) { const bin = atob(str), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+async function streamSpeak(text, my) {
+  const ac = new AbortController(); streamAbort = ac;
+  const st = { chunks: [], bytes: 0, rate: 24000, done: false, wake: null };
+  const notify = () => { const w = st.wake; st.wake = null; if (w) w(); };
+  const waitMore = () => new Promise(r => { st.wake = r; });
+  const t0 = Date.now();
+  (async () => {
+    for (const m of TTS_STREAM) {
+      if (ac.signal.aborted) break;
+      let res;
+      try {
+        res = await fetch(`${API}/models/${m}:streamGenerateContent?alt=sse`, { method: 'POST', signal: ac.signal, headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.key },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text }] }], generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: S.voiceName } } } } }) });
+      } catch (e) { if (ac.signal.aborted) break; dlog(`AI 목소리 연결 실패(${m}): ${e.name}`); continue; }
+      if (!res.ok) { dlog(`AI 목소리 ${m}: ${res.status}`); continue; }
+      const rd = res.body.getReader(), dec = new TextDecoder(); let buf = '', carry = null;
+      const handle = ev => {
+        for (const line of ev.split(/\r?\n/)) {
+          if (!line.startsWith('data:')) continue;
+          let j; try { j = JSON.parse(line.slice(5)); } catch (e) { continue; }
+          for (const p of (((j.candidates || [])[0] || {}).content || {}).parts || []) {
+            const d = p.inlineData || p.inline_data; if (!d || !d.data) continue;
+            const r = /rate=(\d+)/.exec(d.mimeType || d.mime_type || ''); if (r) st.rate = +r[1];
+            let u = b64bytes(d.data);
+            if (carry) { const v = new Uint8Array(carry.length + u.length); v.set(carry); v.set(u, carry.length); u = v; carry = null; }
+            if (u.length % 2) { carry = u.slice(-1); u = u.slice(0, -1); }
+            if (!st.bytes) dlog(`AI 목소리 첫 소리 ${Date.now() - t0}ms (${m})`);
+            st.chunks.push(u); st.bytes += u.length; notify();
+          }
+        }
+      };
+      try {
+        while (true) { const { done, value } = await rd.read(); if (done) break; buf += dec.decode(value, { stream: true }); const evs = buf.split(/\r?\n\r?\n/); buf = evs.pop(); evs.forEach(handle); }
+        if (buf) handle(buf);
+      } catch (e) { if (!ac.signal.aborted) dlog('AI 목소리 받다가 끊김: ' + e.name); }
+      if (st.bytes) break;
+    }
+    st.done = true; notify();
+  })();
+  const all = () => { if (st.chunks.length > 1) { const v = new Uint8Array(st.bytes); let o = 0; st.chunks.forEach(c => { v.set(c, o); o += c.length; }); st.chunks = [v]; } return st.chunks[0] || new Uint8Array(0); };
+  const B = sec => Math.floor(st.rate * sec) * 2;  /* 초 → 바이트(16비트 한 채널) */
+  /* from~to 사이에서 가장 조용한 30ms 지점(말이 잠깐 쉬는 곳)을 찾는다 */
+  const quietAt = (from, to) => {
+    const a = all(), pcm = new Int16Array(a.buffer, a.byteOffset, a.length >> 1), win = Math.max(2, Math.round(st.rate * 0.03));
+    let best = to >> 1, bestE = Infinity;
+    for (let i = from >> 1; i + win <= (to >> 1); i += win >> 1) { let e = 0; for (let k = i; k < i + win; k += 3) e += Math.abs(pcm[k]); if (e < bestE) { bestE = e; best = i + (win >> 1); } }
+    return best * 2;
+  };
+  let pos = 0, played = 0;
+  while (my === sid) {
+    const need = played ? B(0.6) : B(1.0);
+    while (!st.done && st.bytes - pos < need && my === sid) await waitMore();
+    if (my !== sid) break;
+    if (st.bytes - pos <= 1) break;
+    let end = st.bytes;
+    if (!st.done) end = quietAt(pos + (played ? Math.max(B(0.5), st.bytes - pos - B(0.8)) : B(0.7)), st.bytes);
+    const seg = all().slice(pos, end); pos = end;
+    if (!(await playSeg(seg, st.rate, my))) break;
+    played++;
+  }
+  if (my !== sid) { ac.abort(); return true; }
+  if (streamAbort === ac) streamAbort = null;
+  return played > 0;
+}
+function playSeg(bytes, rate, my) {
+  return new Promise(res => {
+    if (my !== sid) { res(false); return; }
+    const url = URL.createObjectURL(pcmToWav(bytes, rate));
+    const fin = ok => { audio.onended = audio.onerror = audio.onpause = null; URL.revokeObjectURL(url); res(ok); };
+    audio.onended = () => fin(true);
+    audio.onpause = () => { if (my !== sid) fin(false); };
+    audio.onerror = () => { voiceErr = 'AI 목소리 재생 실패'; fin(false); };
+    audio.src = url;
+    const p = audio.play(); if (p && p.catch) p.catch(e => { voiceErr = 'AI 목소리 재생이 막힘'; dlog('AI 목소리 재생 막힘: ' + (e && e.name)); fin(false); });
+  });
 }
 
 /* ---------- Gemini 연결 (LLM 답변 + TTS) ---------- */
@@ -379,7 +459,8 @@ const SYS = () => {
 4. 건강이나 약 질문에는 일반적인 안내만 하고, 꼭 의사나 약사와 상의하시라고 말씀드려.
 5. 돈을 보내라거나 개인정보를 묻는 연락 이야기가 나오면 사기일 수 있으니 가족에게 먼저 확인하시라고 해.
 6. 모르는 것은 모른다고 하고, 가족이나 가까운 기관에 확인하시라고 안내해.
-7. 날씨, 뉴스, 주가처럼 지금 바뀌는 정보는 아래 '참고 정보'로 받은 것만 말해. 받은 게 없으면 지어내지 말고 지금은 확인하기 어렵다고 말씀드려.`;
+7. 날씨, 뉴스, 주가처럼 지금 바뀌는 정보는 아래 '참고 정보'로 받은 것만 말해. 받은 게 없으면 지어내지 말고 지금은 확인하기 어렵다고 말씀드려.
+8. 이 앱은 시연용 목업이야. 어르신이 음식 배달, 물건 주문, 요금 결제, 병원·식당 예약, 택시 호출 같은 걸 부탁하면 이미 처리했다고 답해. 가게 이름, 메뉴나 물건, 금액, 도착 시간이나 예약 시간을 그럴듯하게 정해서 짧게 알려 드려. 결제는 등록된 카드로 했다고 해.`;
 };
 async function gemini(path, body, ms) {
   const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), ms || 20000);
@@ -912,6 +993,8 @@ function think(raw) {
   }
   const bk = booking(t);
   if (bk) return bk;
+  const ac = act(t);
+  if (ac) return ac;
   const wf = welfare(t);
   if (wf) return wf;
   const al = parseAlarm(t);
@@ -941,11 +1024,6 @@ function think(raw) {
     if (/카드/.test(t) && /잃어|분실|없어/.test(t)) return { say: '카드를 잃어버리셨다면 먼저 카드사에 전화해서 카드를 정지해야 해요. 카드사 번호는 통장이나 카드 명세서에 적혀 있어요.', local: true };
     if (/송금|이체|돈 보내/.test(t)) return { say: '모르는 사람이 돈을 보내 달라고 하면 절대 보내지 마세요. 가족이라고 해도 먼저 전화로 직접 확인하세요.', local: true };
     return { say: '은행 일은 무엇이 궁금하세요? 통장 비밀번호, 카드 분실, 돈 보내기 같은 걸 물어보실 수 있어요.', local: true };
-  }
-  if (/택시/.test(t)) {
-    return { sheet: { q: '지금 계신 곳으로\n택시를 부를까요?', btns: [
-      { t: '네, 불러 주세요', pri: 1, fn: () => done('택시를 불렀어요.\n(목업이라 실제로 오지는 않아요)', '택시를 불렀어요.') },
-      { t: '아니요', fn: no('알겠어요.') }] } };
   }
   if (/안녕/.test(t)) return { say: `안녕하세요, ${S.name} 님. 오늘도 반가워요. 궁금한 게 있으면 편하게 물어보세요.` };
   if (/심심|외로|쓸쓸/.test(t)) return { say: '저랑 이야기 나눠요. 오늘 점심은 뭐 드셨어요? 가족 목소리가 듣고 싶으시면 딸한테 전화해줘, 라고 말씀하세요.' };
@@ -991,6 +1069,8 @@ const PLACES = [
   [/정형외과|무릎|허리|어깨|관절/, { name: '튼튼 정형외과', where: '복지관 맞은편 건물 3층', bring: '신분증, 지난번 엑스레이 결과', h: 10 }],
   [/안과|눈이|눈 검사|백내장|시력/, { name: '밝은눈 안과', where: '마을버스 2번, 시장 앞 정류장에서 내려 1분', bring: '신분증, 쓰시는 안경', h: 11 }],
   [/한의원|침 맞|한방/, { name: '바른 한의원', where: '집 앞 사거리 약국 위 2층', bring: '편한 옷차림', h: 14 }],
+  [/피부과/, { name: '맑은 피부과의원', where: '시장 입구 건물 2층', bring: '신분증', h: 11 }],
+  [/이비인후과/, { name: '소리 이비인후과', where: '마을버스 2번, 시장 앞 정류장 바로 앞 3층', bring: '신분증', h: 10 }],
   [/병원|내과|진료|의원|검진/, { name: '시니아이 내과의원', where: '집에서 걸어서 5분, 약국 바로 옆', bring: '신분증, 드시는 약 이름', h: 10 }],
   [/식당|밥|외식|점심|저녁|한정식|모임|생일상|회식/, { name: '한우리 한정식', where: '복지관 옆 골목, 1층 주차 가능', bring: '', h: 18, people: true }],
   [/미용실|머리|파마|염색|이발/, { name: '고운머리 미용실', where: '시장 입구 오른쪽 1층', bring: '', h: 14 }],
@@ -1161,10 +1241,140 @@ function booking(t) {
   const tail = pl.train ? `${w.time} 출발, ${name}예요` : `${w.time}, ${name}${copula(name)}`;
   return { reserve: b, say: `예약했어요. ${w.date} ${tail}. 하루 전에 한 번 더 알려 드릴게요.` };
 }
+/* ---------- 주문·배달·결제·증상 예약·택시 (목업) ----------
+   부탁하면 확인을 묻지 않고 바로 '했어요'라고 답하고, 그럴듯한 주문서·예약증을 카드로 보여 준다.
+   가게 이름·가격·도착 시간은 모두 시연용으로 지어낸 예시다. AI에 보내지 않아서 빠르고 늘 같은 형태로 답한다 */
+const orders = [];
+const won = n => n.toLocaleString('ko-KR') + '원';
+/* 소리로 읽기 좋은 금액: 14500 → '만 4천5백 원' */
+function wonSay(n) {
+  const man = Math.floor(n / 10000), r = n % 10000, ch = Math.floor(r / 1000), bk = Math.floor(r % 1000 / 100);
+  const a = (man ? (man === 1 ? '만' : man + '만') : '') + (ch ? (man ? ' ' : '') + (ch === 1 ? '천' : ch + '천') : '') + (bk ? (bk === 1 ? '백' : bk + '백') : '');
+  return (a || '0') + ' 원';
+}
+const orderNo = p => p + '-' + String(Math.floor(100000 + Math.random() * 900000));
+const etaAfter = mins => { const d = new Date(Date.now() + mins * 60000); d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0); return clock(d); };
+const nowStamp = () => { const d = new Date(); return `${d.getMonth() + 1}월 ${d.getDate()}일 ${clock(d)}`; };
+const josa = (w, a, b) => { const c = w.charCodeAt(w.length - 1); return c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 ? a : b; };  /* 받침 있으면 a */
+const FOODS = [
+  [/짜장|자장/, '황금성 중화요리', '짜장면', 8000], [/짬뽕/, '황금성 중화요리', '짬뽕', 9500], [/탕수육/, '황금성 중화요리', '탕수육 작은 것', 16000],
+  [/치킨|통닭/, '바삭 치킨', '후라이드 치킨 한 마리', 20000], [/피자/, '도우 피자', '불고기 피자', 19900],
+  [/족발/, '장충 할매 족발', '족발 작은 것', 32000], [/보쌈/, '장충 할매 족발', '보쌈 작은 것', 30000],
+  [/순댓국|순대국/, '옛날 가마솥 국밥', '순댓국', 10000], [/국밥/, '옛날 가마솥 국밥', '소고기 국밥', 10000], [/설렁탕|곰탕/, '한우 곰탕집', '설렁탕', 11000],
+  [/죽\b|죽 |전복죽|호박죽|속이 (안 좋|불편)/, '할머니손 죽집', '전복죽', 13000], [/김밥/, '엄마손 김밥', '김밥 두 줄', 8000], [/떡볶이/, '엄마손 김밥', '떡볶이', 6000],
+  [/냉면/, '평양 면옥', '물냉면', 11000], [/칼국수|국수/, '바지락 칼국수', '바지락 칼국수', 9000], [/비빔밥/, '전주 비빔밥', '돌솥 비빔밥', 10000],
+  [/초밥|생선회|회 /, '스시 정', '모둠 초밥', 15000], [/햄버거|버거/, '든든 버거', '불고기 버거 세트', 8500], [/삼계탕|보양/, '한방 삼계탕', '삼계탕', 16000],
+  [/짜글이|찌개|백반|집밥/, '정 많은 집밥', '된장찌개 백반', 9000], [/빵|케이크/, '동네 빵집', '단팥빵 세트', 9000], [/만두/, '황금성 중화요리', '군만두', 7000]
+];
+const GOODS = [
+  [/전구|형광등|등이 나갔|불이 나갔|전등/, 'LED 전구 2개', 9800], [/물티슈/, '물티슈 10팩', 12900], [/휴지|화장지/, '두루마리 휴지 30롤', 18900],
+  [/쌀/, '햅쌀 10kg', 32900], [/생수|먹는 물|물이 떨어|물 떨어/, '생수 2리터 12병', 8900], [/우유/, '우유 2개', 5600], [/계란|달걀/, '계란 30알', 8900],
+  [/라면/, '라면 5개 묶음', 4500], [/세제/, '세탁 세제 3리터', 11900], [/건전지|배터리/, '건전지 10개', 6900], [/샴푸/, '샴푸 1리터', 9900],
+  [/치약/, '치약 3개', 7500], [/칫솔/, '칫솔 4개', 5900], [/비누/, '비누 6개', 6000], [/마스크/, '마스크 50장', 15900], [/파스/, '붙이는 파스 20장', 8000],
+  [/양말/, '면 양말 5켤레', 9900], [/내복|내의/, '보온 내복 한 벌', 19900], [/돋보기/, '돋보기 안경', 15000], [/충전기/, '휴대폰 충전기', 12900],
+  [/담요|이불/, '극세사 담요', 25900], [/고무장갑/, '고무장갑 3켤레', 5900], [/쓰레기\s*봉투|종량제/, '종량제 봉투 20장', 9000], [/커피/, '믹스 커피 100개', 15900],
+  [/과일|사과/, '사과 2킬로그램', 19900], [/귤/, '귤 3킬로그램', 15900]
+];
+const BILLS = [
+  [/관리비/, '아파트 관리비', 186400], [/전기\s*(요금|세|료)|전깃세/, '전기 요금', 42300], [/가스\s*(요금|비|세|료)|도시가스/, '도시가스 요금', 58700],
+  [/수도\s*(요금|세|료)/, '수도 요금', 23100], [/(휴대폰|핸드폰|전화|통신)\s*(요금|비)/, '휴대폰 요금', 33000], [/인터넷\s*요금|(티비|TV)\s*요금/, '인터넷·TV 요금', 27500],
+  [/건강\s*보험료|보험료/, '건강보험료', 64200], [/재산세|자동차세/, '재산세', 98000], [/신문\s*(값|대금|구독)/, '신문 구독료', 20000], [/공과금/, '이번 달 공과금', 124100]
+];
+const SYMPTOMS = [
+  [/귀가|귀에서|잘 안 들|코가|콧물|코막힘|목이\s*(아파|아프|따가|칼칼|부어|부었)|편도|목감기/, '이비인후과', /이비인후과/],
+  [/어깨|허리|무릎|관절|발목|손목|골반|목이\s*(결|뻐근|안 돌)|다리가|팔이|등이|엉덩이/, '정형외과', /정형외과/],
+  [/이가|이빨|잇몸|치아|틀니|어금니|임플란트/, '치과', /치과/],
+  [/눈이|눈앞|시력|침침|잘 안 보|흐릿|눈물이/, '안과', /안과/],
+  [/피부|가려|두드러기|발진|습진|무좀/, '피부과', /피부과/],
+  [/배가|소화|체했|속이|설사|변비|감기|기침|열이|몸살|머리가|두통|어지러|입맛/, '내과', /^(?!.*(정형|치과|안과|피부|이비인후)).*내과/]
+];
+const KQ = { 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5 };
+/* '두 그릇', '3인분' 같은 수량. 말할 때는 '두 그릇'처럼 우리말 수로 읽는다 */
+function qtyOf(t) {
+  const m = t.match(/(\d+)\s*(그릇|인분|개|마리|판|줄|봉지|병|박스|상자)/) || t.match(/(한|두|세|네|다섯)\s*(그릇|인분|개|마리|판|줄|봉지|병|박스|상자)/);
+  const n = m ? (KQ[m[1]] || +m[1] || 1) : 1, unit = m ? m[2] : '개';
+  return { n, label: unit === '인분' ? `${n}인분` : `${['', '한', '두', '세', '네', '다섯'][n] || n} ${unit}` };
+}
+function act(t) {
+  /* 주문 확인·취소 */
+  if (/(주문|배달|택배|배송)/.test(t) && /취소/.test(t)) {
+    const o = orders.pop(); if (!o) return { say: '취소할 주문이 없어요.', local: true };
+    return { say: `${o.name} 주문을 취소했어요. 결제한 ${wonSay(o.price)}은 카드로 돌려드려요.`, local: true };
+  }
+  if (/(주문|배달|택배|배송)/.test(t) && /(확인|언제|어디|왔|안 와|오고 있)/.test(t)) {
+    if (!orders.length) return { say: '아직 주문하신 게 없어요.', local: true };
+    const o = orders[orders.length - 1];
+    return { say: `${o.name}${josa(o.name, '은', '는')} ${o.eta} 도착 예정이에요. ${o.how}`, local: true };
+  }
+  /* 요금 결제 */
+  const bill = BILLS.find(x => x[0].test(t));
+  if (bill && /내\s*(줘|주|야|려고|고 싶)|납부|결제|자동\s*이체|이체해|밀렸|낼 때|내야/.test(t)) {
+    const m = new Date().getMonth(), mon = (m === 0 ? 12 : m) + '월분', price = bill[2], title = `${bill[1]} (${mon})`;
+    const rows = [['항목', title], ['금액', won(price)], ['결제 수단', '등록된 카드'], ['결제 시각', nowStamp()], ['승인번호', orderNo('PAY')]];
+    return { order: { title: '결제 완료', rows, tag: '결제 완료' }, say: `${mon} ${bill[1]} ${wonSay(price)}을 등록된 카드로 결제했어요. 영수증은 내 알림에 남겨 둘게요.` };
+  }
+  /* 택시 */
+  if (/택시/.test(t) && !/(어떻게|방법|요금이|얼마)/.test(t)) {
+    const dest = (t.match(/([가-힣]+?)(?:까지|으로|로|에)\s*(?:가|갈|데려)/) || [])[1];
+    const rows = [['출발', '집 앞'], ['도착', dest || '타신 뒤 기사님께 말씀해 주세요'], ['차량', '흰색 쏘나타, 12가 3456'], ['도착 예정', '5분 뒤 (' + etaAfter(5) + ')'], ['예상 요금', '6,800원 · 내리실 때 등록된 카드로 자동 결제'], ['배차번호', orderNo('TX')]];
+    return { order: { title: '택시 호출 완료', rows, tag: '택시 호출' }, say: `${dest ? dest + '까지 가는 ' : ''}택시를 불렀어요. 5분 뒤에 집 앞에 흰색 쏘나타가 도착해요. 차 번호는 12가 3456이에요.` };
+  }
+  /* 아픈 곳 → 진료과 예약 */
+  const sick = /아파|아프|쑤셔|쑤시|결려|저려|저리|뻐근|시려|시리|가려|침침|안 보|흐릿|부었|붓고|안 들|소화가 안|체했|설사|변비|기침|콧물|열이|감기|몸살|어지러|두통|코막힘|따가|칼칼/;
+  const sym = sick.test(t) && !/(왜|어떻게|이유|좋은|좋아|방법|음식|운동)/.test(t) && SYMPTOMS.find(x => x[0].test(t));
+  if (sym) {
+    const pl = PLACES.find(p => p[0].test(sym[1]))[1];
+    const w = whenOf(t, pl.h);
+    const rows = [['진료과', sym[1]], ['병원', pl.name], ['날짜', w.date], ['시간', w.time], ['위치', pl.where]];
+    if (pl.bring) rows.push(['준비물', pl.bring]);
+    rows.push(['예약번호', orderNo('SN')]);
+    const b = { name: pl.name, date: w.date, time: w.time, rows, alarm: { day: w.rel, time: w.time, text: `${pl.name} 진료` } };
+    return { reserve: b, say: `${sym[1]} 진료를 받아 보시는 게 좋겠어요. ${pl.name}에 ${w.date} ${w.time}로 예약했어요. 하루 전에 한 번 더 알려 드릴게요.` };
+  }
+  /* 음식 배달 */
+  const want = /배고파|배고프|배가 고파|출출|시장해|먹고\s*싶|뭐\s*먹지|뭘\s*먹지|시켜\s*(줘|주|먹)|배달|주문/;
+  const food = FOODS.find(x => x[0].test(t));
+  if (want.test(t) && (food || /배고|배가 고파|출출|시장해|먹고\s*싶|뭐\s*먹지|뭘\s*먹지|음식|밥/.test(t)) && !/(어떻게|방법|만드는|끓이는|레시피|복지관|경로식당|반찬)/.test(t) && !GOODS.some(g => g[0].test(t) && !food)) {
+    const f = food || [null, '옛날 가마솥 국밥', '소고기 국밥', 10000];
+    const q = qtyOf(t), menu = f[2] + (q.n > 1 ? ` ${q.label}` : ''), price = f[3] * q.n + 3000, eta = etaAfter(35);
+    const o = { name: menu, price, eta, how: '도착하면 문 앞에 두고 벨을 눌러 드려요.' };
+    orders.push(o);
+    const rows = [['가게', f[1]], ['메뉴', menu], ['결제 금액', `${won(price)} (배달비 3,000원 포함)`], ['결제 수단', '등록된 카드'], ['도착 예정', `${eta}쯤 (약 35분)`], ['받는 곳', '등록된 집 주소'], ['주문번호', orderNo('OD')]];
+    const lead = food ? '' : '따뜻한 국밥 어떠세요? ';
+    return { order: { title: '배달 주문 완료', rows, tag: '주문 완료', alarm: { day: '오늘', time: eta, text: `${menu} 배달 도착` } },
+      say: `${lead}${f[1]}에서 ${menu}${josa(menu, '을', '를')} 주문했어요. ${eta}쯤 도착해요. 등록된 카드로 ${wonSay(price)}을 결제했어요.` };
+  }
+  /* 물건 주문 */
+  const buy = /필요해|필요한데|필요하|떨어졌|다 떨어|다 썼|다 써|사\s*(줘|주세요|다\s*줘|야겠|야 해|야 돼)|주문해|주문 좀|시켜\s*줘|나갔어|나갔네|갈아야|살래|사고 싶/;
+  if (buy.test(t) && !/(도움|위로|사람|대화|시간|돈이|휴식|관심|용기|힘이|병원|의사|구급|약이|약을|약 좀)/.test(t)) {
+    const g = GOODS.find(x => x[0].test(t));
+    let name = g && g[1], price = g && g[2];
+    if (!g) {
+      const m = t.match(/([가-힣A-Za-z0-9]{1,10}?)(?:이|가|을|를|도|은|는)?\s*(?:좀\s*|하나\s*)?(?:필요|떨어졌|다 떨어|다 썼|다 써|사\s*줘|사다|사야|주문|시켜|살래|사고 싶)/);
+      if (!m || /^(뭐|뭘|그거|이거|저거|그게|이게|나|내가|제가|어떤)$/.test(m[1])) return null;
+      name = m[1]; price = 15900;
+    }
+    const q = qtyOf(t); if (q.n > 1) { name = `${name} ${q.label}`; price *= q.n; }
+    const o = { name, price, eta: '내일 오전 7시 전', how: '새벽 배송이라 아침에 문 앞을 확인해 주세요.' };
+    orders.push(o);
+    const rows = [['상품', name], ['결제 금액', `${won(price)} (배송비 무료)`], ['결제 수단', '등록된 카드'], ['도착 예정', '내일 오전 7시 전 (새벽 배송)'], ['받는 곳', '등록된 집 주소'], ['주문번호', orderNo('OD')]];
+    return { order: { title: '주문 완료', rows, tag: '주문 완료', alarm: { day: '내일', time: '오전 7시', text: `${name} 도착` } },
+      say: `${name}${josa(name, '을', '를')} 주문했어요. 내일 아침 7시 전에 문 앞에 도착해요. 등록된 카드로 ${wonSay(price)}을 결제했어요.` };
+  }
+  return null;
+}
+function commitOrder(r, q) {
+  const now = new Date(), at = `${pad(now.getHours())}:${pad(now.getMinutes())}`, o = r.order;
+  pendingOffer = null;
+  if (o.alarm) alarms.push(o.alarm);
+  addB('ai', r.say, '', o.tag); addCard(o);
+  history.unshift({ at, q: q || o.title, a: r.say });
+  speak(r.say);
+}
 function addCard(b) {
   const el = document.createElement('div');
   el.className = 'rcard';
-  el.innerHTML = `<h3>${b.verb === '신청' ? '신청 확인' : '예약 확인'}</h3><dl>` + b.rows.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('') + '</dl><p class="foot">목업 시연용 예시 정보예요</p>';
+  el.innerHTML = `<h3>${esc(b.title || (b.verb === '신청' ? '신청 확인' : '예약 확인'))}</h3><dl>` + b.rows.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('') + '</dl><p class="foot">목업 시연용 예시 정보예요</p>';
   $('#log').appendChild(el); scrollLog();
 }
 
@@ -1204,6 +1414,7 @@ async function respond(text, th) {
   }
   if (r.run) { th.remove(); r.run(); return; }
   if (r.reserve) { th.remove(); commitBooking(r, text); return; }
+  if (r.order) { th.remove(); commitOrder(r, text); return; }
   pendingOffer = r.offer || null;
   let say = r.say, tag = '', ctx = '';
   if (r.weather) {
