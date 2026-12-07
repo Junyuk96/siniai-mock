@@ -104,6 +104,7 @@ h2{font-size:1.4rem;line-height:1.25;margin:6px 0 12px}
 .logo{font-size:2.4rem;font-weight:700;margin:0;color:var(--acc);line-height:1.1}
 .lead{font-size:1.15rem;margin:0 0 18px}
 .hint{font-size:.72rem;color:var(--soft);margin:6px 0 0;line-height:1.45}
+.diagb{font-size:.66rem;line-height:1.4;white-space:pre-wrap;word-break:break-all;background:var(--line);color:var(--soft);padding:8px 10px;border-radius:10px;margin:4px 0}
 .sec{font-size:1.05rem;font-weight:700;margin:28px 0 14px;padding-top:18px;border-top:1px solid var(--line)}
 .toast{position:fixed;top:16px;left:50%;transform:translateX(-50%);width:calc(100% - 32px);max-width:400px;background:var(--ink);color:var(--bg);padding:12px 16px;border-radius:14px;font-size:.9rem;z-index:8;text-align:center}
 [hidden]{display:none!important}
@@ -252,6 +253,15 @@ function dlog(msg) {
   diag.push(t + ' ' + msg); if (diag.length > 40) diag.shift();
   const el = document.getElementById('diagLog'); if (el) el.textContent = diag.slice().reverse().join('\n');
 }
+/* 마이크가 실패하면 대화 화면에 최근 진단 기록을 바로 보여 준다. 화면 캡처 한 번으로 원인을 볼 수 있게 (원인을 찾으면 지울 예정) */
+function failDiag() {
+  if (!$('#v-chat').classList.contains('on')) go('chat');
+  const el = document.createElement('pre'); el.className = 'diagb';
+  el.textContent = '진단 기록 · 이 부분을 캡처해서 보내 주세요\n' + navigator.userAgent.replace(/^.*?\(([^)]*)\).*$/, '$1') + ` · 키 ${S.key ? '있음' : '없음'}\n` + diag.slice(-10).join('\n');
+  $('#log').appendChild(el); scrollLog();
+}
+/* 아이폰은 오류 안내를 소리로 읽으면 그 소리 때문에 다음 마이크가 또 막힐 수 있어서 글자로만 보여 준다 */
+function sayErr(msg) { toast(msg); if (!IOS) speak(msg); }
 const API = 'https://generativelanguage.googleapis.com/v1beta';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const audio = new Audio(), ttsCache = new Map();
@@ -519,7 +529,7 @@ function listen(tries) {
       setTimeout(() => { if (mode === 'listen' && !rec) listen(tries + 1); }, 300 + tries * 400); return;
     }
     setMode('idle');
-    if (me._hang) { const m = '아이폰에서는 대답을 읽어 준 뒤 휴대폰 음성 인식이 멈춰요. 설정에 Gemini 키를 넣으면 AI가 대신 알아들어요. 지금은 글자로 입력해 주세요.'; $$('.notice').forEach(n => { n.textContent = m; n.hidden = false; }); toast(m); openType(); return; }
+    if (me._hang) { const m = '아이폰에서는 대답을 읽어 준 뒤 휴대폰 음성 인식이 멈춰요. 설정에 Gemini 키를 넣으면 AI가 대신 알아들어요. 지금은 글자로 입력해 주세요.'; $$('.notice').forEach(n => { n.textContent = m; n.hidden = false; }); toast(m); openType(); failDiag(); return; }
     if (me._byUs && (err === 'aborted' || !err) && !me._timeout) return;
     if (/not-allowed|service-not-allowed/.test(err)) { noMicFallback('마이크 사용이 허용되지 않았어요. 주소창 옆 자물쇠 버튼에서 마이크를 허용한 뒤 다시 눌러 주세요. 그동안은 글자로 입력할 수 있어요.'); return; }
     const MSG = {
@@ -529,7 +539,7 @@ function listen(tries) {
       'no-speech': '말씀이 들리지 않았어요. 버튼을 누르고 바로, 휴대폰 가까이에서 말씀해 주세요.'
     };
     const msg = MSG[err] || '말씀이 들리지 않았어요. 버튼을 누르고 바로, 휴대폰 가까이에서 말씀해 주세요.';
-    toast(`${msg} (오류: ${err || '응답 없음'})`); speak(msg);
+    toast(`${msg} (오류: ${err || '응답 없음'})`); if (!IOS) speak(msg); failDiag();
     if (err === 'language-not-supported') openType();
   };
   /* 우리가 멈춤. 폰에 따라 멈춰도 끝 신호(onend)가 안 오는 경우가 있어서, 1.5초 안에 안 오면 강제로 끝낸다 */
@@ -606,6 +616,7 @@ function wireDict() {
   });
 }
 function micTap() {
+  if (!diag.length) dlog(`환경: ${IOS ? '아이폰' : '기타'} · 키 ${S.key ? '있음' : '없음'} · 받아쓰기 ${S.aiStt ? 'AI' : '휴대폰'} · 녹음 ${canRecord ? '가능' : '불가'}`);
   dlog(`마이크 버튼 (상태: ${mode}, 방식: ${dict ? 'Claude' : useAIListen() ? 'AI' : Rec ? '휴대폰' : '없음'})`);
   if (mode === 'listen') {
     if (usingDict) { stopDict(); return; }
@@ -624,7 +635,24 @@ function startListening() {
   if (dict && !noMic) { listenDict(0); return; }
   if (useAIListen()) { aiListen(); return; }
   if (!Rec || noMic) { openType(); return; }
+  /* 아이폰에서 대답을 읽어 준 뒤라면: 누른 순간 짧은 무음을 틀어 소리 장치를 되찾고, 목소리가 멈춘 뒤 1.2초 지나서 인식을 켠다 */
+  if (IOS && ttsUsed) {
+    primeAudio(); setMode('listen'); setLive('잠시만요');
+    const w = Math.max(450, 1200 - Math.max(0, Date.now() - lastTtsEnd));
+    setTimeout(() => { if (mode === 'listen' && !rec) listen(0); }, w);
+    return;
+  }
   listen(0);
+}
+/* 아이폰: 기기 목소리(speechSynthesis)가 잡고 있던 소리 장치를 웹페이지 쪽으로 되돌리려고, 누른 순간 0.3초짜리 무음을 한 번 튼다 */
+const primer = new Audio(); let primerUrl = '';
+function primeAudio() {
+  try {
+    primerUrl = primerUrl || URL.createObjectURL(pcmToWav(new Uint8Array(9600), 16000));
+    primer.setAttribute('playsinline', ''); primer.src = primerUrl;
+    const p = primer.play(); if (p && p.catch) p.catch(e => dlog('무음 재생 실패: ' + (e && e.name)));
+    dlog('무음 재생(소리 장치 되찾기)');
+  } catch (e) { dlog('무음 재생 오류: ' + (e && e.name)); }
 }
 
 /* ---------- AI 받아쓰기: 휴대폰 음성 인식 대신, 녹음해서 Gemini가 글자로 바꾼다 ----------
@@ -656,7 +684,9 @@ function aiListen() {
   recSess = sess;
   $$('.notice').forEach(n => { n.hidden = true; });
   beep(); setMode('listen');
-  const since = Math.max(0, Date.now() - lastTtsEnd), wait = IOS && ttsUsed && since < 1200 ? 1200 - since : 0;
+  const since = Math.max(0, Date.now() - lastTtsEnd);
+  let wait = IOS && ttsUsed && since < 1200 ? 1200 - since : 0;
+  if (IOS && ttsUsed) { primeAudio(); wait = Math.max(wait, 400); }
   dlog(`AI 듣기 시작 · 오디오 ${ctx.state} · ${wait}ms 기다림`);
   setLive(wait ? '잠시만요' : '');
   setTimeout(() => openMic(sess, ctx, 0), wait);
@@ -676,13 +706,13 @@ function openMic(sess, ctx, attempt) {
     micErr = name + ' (' + nowT() + ')'; dlog('마이크 열기 실패: ' + name);
     if (/NotAllowed|Security/.test(name)) { noMicFallback('마이크 사용이 허용되지 않았어요. 주소창 왼쪽 aA 버튼 → 웹 사이트 설정에서 마이크를 허용한 뒤 다시 눌러 주세요. 그동안은 글자로 입력할 수 있어요.'); return; }
     setMode('idle');
-    if (Rec && !noMic && !IOS) listen(0); else toast(`마이크를 켜지 못했어요. 다시 눌러 주세요. (오류: ${name})`);
+    if (Rec && !noMic && !IOS) listen(0); else { toast(`마이크를 켜지 못했어요. 다시 눌러 주세요. (오류: ${name})`); failDiag(); }
   });
 }
 function capture(sess, ctx, stream, attempt) {
   const rate = ctx.sampleRate, src = ctx.createMediaStreamSource(stream), proc = ctx.createScriptProcessor(4096, 1, 1);
   const chunks = [], startedAt = Date.now();
-  let total = 0, speechAt = -1, loudRun = 0, lastLoud = 0, peak = 0, frames = 0, ended = false;
+  let total = 0, speechAt = -1, loudRun = 0, lastLoud = 0, peak = 0, frames = 0, ended = false, floor = 1, thr = 0.02;
   const release = () => {
     clearTimeout(maxT); clearTimeout(checkT);
     proc.onaudioprocess = null;
@@ -694,10 +724,10 @@ function capture(sess, ctx, stream, attempt) {
     release();
     closeCtx(ctx);
     if (recSess === sess) recSess = null;
-    dlog(`듣기 끝(${reason}) · ${((Date.now() - startedAt) / 1000).toFixed(1)}초 · 최대 소리 ${peak.toFixed(3)} · 말 ${speechAt >= 0 ? '있음' : '없음'}`);
+    dlog(`듣기 끝(${reason}) · ${((Date.now() - startedAt) / 1000).toFixed(1)}초 · 최대 소리 ${peak.toFixed(3)} · 기준 ${thr.toFixed(3)} · 말 ${speechAt >= 0 ? '있음' : '없음'}`);
     if (sess.cancelled) { setMode('idle'); setLive(''); return; }
     /* 말소리를 못 찾았어도 소리가 조금이라도 있었으면 AI에게 맡겨 본다. 조용하면 AI가 '(없음)'이라고 답한다 */
-    if (speechAt < 0 && (peak < 0.01 || total < rate * 0.4)) { noSpeech(reason); return; }
+    if (speechAt < 0 && (peak < 0.004 || total < rate * 0.4)) { noSpeech(reason); return; }
     const all = new Float32Array(total); let o = 0;
     chunks.forEach(c => { all.set(c, o); o += c.length; });
     transcribe(all.subarray(Math.max(0, (speechAt < 0 ? 0 : speechAt) - Math.round(rate * 0.3))), rate);
@@ -724,7 +754,7 @@ function capture(sess, ctx, stream, attempt) {
       micErr = '마이크 무음 (' + nowT() + ')';
       setMode('idle'); setLive('');
       const msg = '마이크 소리가 들어오지 않아요. 잠시 뒤에 다시 눌러 주세요.';
-      toast(`${msg} (오류: 마이크 무음)`);
+      toast(`${msg} (오류: 마이크 무음)`); failDiag();
     }
   }, 2000);
   proc.onaudioprocess = e => {
@@ -734,7 +764,9 @@ function capture(sess, ctx, stream, attempt) {
     let sum = 0; for (let i = 0; i < d.length; i++) sum += d[i] * d[i];
     const rms = Math.sqrt(sum / d.length), now = Date.now();
     peak = Math.max(peak, rms);
-    if (rms > 0.02) { loudRun++; lastLoud = now; if (speechAt < 0 && loudRun >= 2) speechAt = Math.max(0, total - d.length); } else loudRun = 0;
+    /* 말소리 기준은 주변 소음에 맞춘다: 가장 조용했던 소리의 4배 (0.006~0.03 사이) */
+    floor = Math.min(floor, rms); thr = Math.min(0.03, Math.max(0.006, floor * 4));
+    if (rms > thr) { loudRun++; lastLoud = now; if (speechAt < 0 && loudRun >= 2) speechAt = Math.max(0, total - d.length); } else loudRun = 0;
     total += d.length;
     if (speechAt >= 0 && now - lastLoud > 1300) end('quiet');
     else if (speechAt < 0 && now - startedAt > 7000) end('nospeech');
@@ -774,7 +806,7 @@ function noSpeech(reason) {
   if (reason === 'user') return;  /* 직접 멈춘 거면 조용히 끝낸다 */
   micErr = '말소리 없음 (' + nowT() + ')'; dlog('말소리 없음(' + reason + ')');
   const msg = '말씀이 들리지 않았어요. 버튼을 누르고 휴대폰 가까이에서 말씀해 주세요.';
-  toast(msg); speak(msg);
+  sayErr(msg); failDiag();
 }
 /* 44.1/48kHz 녹음을 16kHz 한 채널로 줄인다. 말소리 인식에는 충분하고 보내는 크기가 3분의 1로 준다 */
 function toWav16k(f32, rate) {
@@ -792,6 +824,9 @@ const STT_ASK = '이 녹음은 한국 어르신이 AI 비서에게 한 말이야
 async function transcribe(f32, rate) {
   sttBusy = true; setMode('think'); setLive('말씀을 알아듣고 있어요');
   try {
+    /* 아이폰은 목소리를 읽은 뒤 마이크 소리가 작게 들어올 수 있어서, 작으면 키워서 보낸다 */
+    let mx = 0; for (let i = 0; i < f32.length; i++) { const v = Math.abs(f32[i]); if (v > mx) mx = v; }
+    if (mx > 0 && mx < 0.5) { const g = Math.min(30, 0.8 / mx); f32 = f32.map(v => v * g); dlog(`소리 키움 ×${g.toFixed(1)}`); }
     const b64 = await blobB64(toWav16k(f32, rate));
     const base = { contents: [{ role: 'user', parts: [{ inline_data: { mime_type: 'audio/wav', data: b64 } }, { text: STT_ASK }] }], generationConfig: { temperature: 0, maxOutputTokens: 256 } };
     const full = { ...base, generationConfig: { ...base.generationConfig, thinkingConfig: { thinkingLevel: 'low' } } };
@@ -816,7 +851,7 @@ async function transcribe(f32, rate) {
     const code = (e && (e.status || e.name)) || '알 수 없음';
     micErr = 'AI 받아쓰기 실패: ' + code + ' (' + nowT() + ')'; dlog(micErr);
     const msg = e && e.status === 429 ? '지금 AI 사용량이 많아서 알아듣지 못했어요. 잠시 뒤에 다시 말씀해 주세요.' : 'AI가 말씀을 알아듣지 못했어요. 다시 한 번 말씀해 주세요.';
-    toast(`${msg} (오류: ${code})`); speak(msg);
+    toast(`${msg} (오류: ${code})`); if (!IOS) speak(msg); failDiag();
   }
 }
 
