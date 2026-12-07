@@ -90,6 +90,11 @@ h2{font-size:1.4rem;line-height:1.25;margin:6px 0 12px}
 .rcard dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:0;font-size:.92rem}
 .rcard dt{color:var(--soft)}.rcard dd{margin:0;font-weight:700}
 .rcard .foot{font-size:.66rem;color:var(--soft);margin:10px 0 0}
+.irow{display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line)}
+.rcard h3+.irow{border-top:0;padding-top:0}
+.irow b{display:block;font-size:1rem;line-height:1.35}.isub{display:block;font-size:.78rem;color:var(--soft);line-height:1.4}
+.irow button{flex:none;border:0;border-radius:12px;background:var(--acc);color:#fff;font-weight:700;min-height:48px;padding:0 14px}
+.irow button:disabled{background:var(--line);color:var(--soft)}
 .field{margin-bottom:22px}.field label,.lb{display:block;font-weight:700;margin-bottom:8px}
 .seg{display:flex;gap:8px}
 .seg button{flex:1;min-height:56px;border:2px solid var(--line);border-radius:14px;background:var(--bg);font-weight:700}
@@ -230,8 +235,8 @@ try {
 const alarms = [{ day: '오늘', time: '오후 2시', text: '병원 예약' }, { day: '내일', time: '오전 8시', text: '약 드시기' }];
 const family = [{ rel: '큰딸', name: '김민지', tel: '010-1234-5678' }, { rel: '아들', name: '김민수', tel: '010-2345-6789' }, { rel: '며느리', name: '박지은', tel: '010-3456-7890' }];
 const history = [];
-const HOME_Q = ['오늘 날씨 어때?', '내일 아침 8시에 약 알려줘', '딸한테 전화해줘'];
-const HELP_Q = ['오늘 날씨 어때?', '지금 몇 시야?', '내일 아침 8시에 약 알려줘', '딸한테 전화해줘', '통장 비밀번호를 잊어버렸어', '택시 불러줘'];
+const HOME_Q = ['오늘 날씨 어때?', '근처 복지관 행사 뭐 있어?', '내일 오전 10시에 병원 예약해줘', '딸한테 전화해줘'];
+const HELP_Q = ['오늘 날씨 어때?', '근처 복지관 행사 뭐 있어?', '어르신이 받을 수 있는 복지 뭐 있어?', '내일 오전 10시에 병원 예약해줘', '내일 아침 8시에 약 알려줘', '딸한테 전화해줘', '통장 비밀번호를 잊어버렸어', '택시 불러줘'];
 const LABEL = { idle: '누르고 말씀하세요', listen: '듣고 있어요', think: '잠시만요, 생각 중이에요', speak: '말하는 중 · 누르면 멈춰요' };
 const ICONS = '<svg class="i i-mic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>'
   + '<svg class="i i-dots" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>'
@@ -610,8 +615,13 @@ function think(raw) {
       { t: `${family[0].rel}에게 전화`, pri: 1, fn: () => callDone(family[0]) },
       { t: '아니요, 괜찮아요', fn: no('알겠어요. 필요하면 언제든 불러 주세요.') }] } };
   }
+  if (pendingOffer && t.trim().length <= 12 && !/확인|취소|아니|싫/.test(t) && /^(응|어|네|예|그래|좋아|부탁|해\s*줘|해\s*주세요|신청|예약|접수)/.test(t.trim())) {
+    const f = pendingOffer; pendingOffer = null; return { run: f };
+  }
   const bk = booking(t);
   if (bk) return bk;
+  const wf = welfare(t);
+  if (wf) return wf;
   const al = parseAlarm(t);
   if (al && /알려|알림|깨워|챙겨|말해/.test(t)) {
     return { sheet: { q: `${al.day} ${al.time}에\n'${al.text}' 알림을 등록할까요?`, btns: [
@@ -692,7 +702,6 @@ const PLACES = [
   [/병원|내과|진료|의원|검진/, { name: '시니아이 내과의원', where: '집에서 걸어서 5분, 약국 바로 옆', bring: '신분증, 드시는 약 이름', h: 10 }],
   [/식당|밥|외식|점심|저녁|한정식|모임|생일상|회식/, { name: '한우리 한정식', where: '복지관 옆 골목, 1층 주차 가능', bring: '', h: 18, people: true }],
   [/미용실|머리|파마|염색|이발/, { name: '고운머리 미용실', where: '시장 입구 오른쪽 1층', bring: '', h: 14 }],
-  [/복지관|교실|프로그램|강좌|수업/, { name: '시니아이 노인복지관 스마트폰 교실', where: '복지관 2층 1강의실', bring: '휴대폰, 충전기', h: 10 }],
   [/기차|KTX|ktx|열차|표/, { train: true, h: 9 }]
 ];
 const copula = w => { const c = w.charCodeAt(w.length - 1); return c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 === 0 ? '예요' : '이에요'; };
@@ -721,19 +730,123 @@ function whenOf(t, defH) {
   const date = `${d.getMonth() + 1}월 ${d.getDate()}일 ${WEEK[d.getDay()]}요일`;
   return { rel: rel || `${d.getMonth() + 1}월 ${d.getDate()}일`, date, time, h, min };
 }
+/* ---------- 복지관 행사와 복지 서비스 (목업). 복지관 이름·시간·가격은 시연용 예시, 제도 설명은 일반 안내 ---------- */
+const CENTER = '시니아이 노인복지관';
+const KNUM = ['', '한', '두', '세', '네', '다섯', '여섯', '일곱', '여덟'];
+const EVENTS = [
+  { key: /스마트폰|휴대폰|핸드폰/, title: '스마트폰 활용 교실', dow: 2, h: 10, place: '2층 1강의실', note: '카카오톡 사진 보내기와 영상 통화를 배워요', bring: '휴대폰, 충전기', seats: '남은 자리 6명' },
+  { key: /체조|요가|운동 교실/, title: '건강 체조', dow: 1, h: 10, place: '1층 체육실', note: '의자에 앉아서 하는 관절 체조예요', bring: '편한 옷, 물', seats: '남은 자리 10명' },
+  { key: /그림|미술|서예|붓글씨/, title: '서예 교실', dow: 3, h: 14, place: '2층 2강의실', note: '붓글씨 기초부터 차근차근 배워요', bring: '', seats: '남은 자리 4명' },
+  { key: /노래|가요|트로트/, title: '노래 교실', dow: 4, h: 14, place: '3층 대강당', note: '강사님과 트로트를 함께 불러요', bring: '', seats: '자유 참여' },
+  { key: /영화|상영/, title: '추억의 영화 상영회', dow: 5, h: 14, place: '3층 대강당', note: '옛날 한국 영화를 보고 간식도 드려요', bring: '', seats: '자유 참여' },
+  { key: /나들이|소풍|견학|바람 쐬/, title: '겨울 나들이', dow: 6, h: 9, place: '정문 앞 버스 타는 곳', note: '근교 식물원에 다녀오고 점심을 드려요, 참가비는 5천 원이에요', bring: '편한 신발', seats: '남은 자리 3명' }
+];
+const SERVICES = [
+  { key: /경로식당|무료 급식|무료\s*(점심|식사)|복지관.*(점심|밥)/, say: `${CENTER} 1층 경로식당에서 평일 낮 11시 반부터 점심을 드실 수 있어요. 만 60세 이상이면 한 끼 3천 원이고, 형편이 어려우신 분은 무료예요. 원하시면 다음 점심으로 신청해 드릴게요.`, btn: '점심 신청', book: { title: '경로식당 점심', h: 11, min: 30, place: `${CENTER} 1층 경로식당`, bring: '' } },
+  { key: /돌봄|안부 확인|혼자 (사|지내)|도와줄 사람|가사 (도움|지원)/, say: '노인맞춤돌봄서비스는 혼자 지내기 어려우신 어르신 댁에 생활지원사가 찾아가 안부를 살피고 생활을 도와드리는 서비스예요. 소득 같은 조건이 있어서 주민센터에서 상담한 뒤 신청해요. 원하시면 상담을 예약해 드릴게요.', book: { title: '노인맞춤돌봄 상담', h: 10, place: '동 주민센터 복지 창구', bring: '신분증' } },
+  { key: /치매|기억력|자꾸 깜빡/, say: '보건소 치매안심센터에서 치매 선별검사를 무료로 받으실 수 있어요. 20분 정도 질문에 답하시면 돼요. 원하시면 검사를 예약해 드릴게요.', book: { title: '치매 선별검사', h: 10, place: '보건소 치매안심센터', bring: '신분증' } },
+  { key: /독감|예방\s*접종|백신/, say: '만 65세 이상 어르신은 독감 예방접종을 무료로 맞으실 수 있어요. 보건소나 지정 병원에서 맞으시면 돼요. 원하시면 접종을 예약해 드릴게요.', book: { title: '독감 예방접종', h: 10, place: '시니아이 내과의원', bring: '신분증' } },
+  { key: /이미용|무료 (이발|미용)|목욕 (서비스|지원)/, say: `${CENTER}에서 매주 수요일 오전에 무료 이발과 미용 봉사를 해요. 선착순 20명이라 미리 신청하시면 좋아요.`, btn: '신청', book: { title: '무료 이미용 봉사', dow: 3, h: 10, place: `${CENTER} 1층 상담실 옆`, bring: '' } },
+  { key: /반찬|도시락|밑반찬/, say: `거동이 불편하신 어르신께는 ${CENTER}에서 일주일에 두 번 밑반찬을 댁으로 가져다드려요. 상담 후 대상이 되면 받으실 수 있어요. 상담을 예약해 드릴까요?`, book: { title: '밑반찬 배달 상담', h: 14, place: `${CENTER} 1층 상담실`, bring: '' } },
+  { key: /일자리|일하고|일거리|용돈 벌/, say: '어르신 일자리는 공원 가꾸기, 학교 급식 돕기, 어린이 등하교 돕기 같은 일이 있어요. 복지관이나 주민센터에서 신청해요. 원하시면 상담을 예약해 드릴게요.', book: { title: '노인 일자리 상담', h: 10, place: `${CENTER} 1층 상담실`, bring: '신분증, 통장 사본' } },
+  { key: /기초연금|노령연금/, say: '기초연금은 만 65세 이상 어르신 가운데 소득과 재산이 기준보다 적은 분이 받으실 수 있어요. 주민센터나 국민연금공단에서 신청해요. 원하시면 신청 상담을 예약해 드릴게요.', book: { title: '기초연금 신청 상담', h: 10, place: '동 주민센터 복지 창구', bring: '신분증, 통장' } },
+  { key: /장기요양|요양 등급|방문 요양|주간보호/, say: '몸이 불편해 혼자 일상생활이 어려우시면 국민건강보험공단에 장기요양 등급을 신청하실 수 있어요. 등급을 받으면 방문 요양이나 주간보호 같은 도움을 받으실 수 있어요. 신청 상담을 예약해 드릴까요?', book: { title: '장기요양 등급 신청 상담', h: 10, place: '국민건강보험공단 지사', bring: '신분증' } },
+  { key: /지하철|교통비|교통\s*카드|버스비/, say: '만 65세 이상 어르신은 지하철을 무료로 타실 수 있어요. 주민센터에서 어르신 교통카드를 발급받으시면 돼요. 원하시면 발급 방문을 예약해 드릴게요.', book: { title: '어르신 교통카드 발급', h: 10, place: '동 주민센터', bring: '신분증, 증명사진' } },
+  { key: /복지.*(뭐|어떤|무슨)|받을 수 있는 (복지|혜택|지원)|혜택|지원 제도|복지 상담/, say: '어르신이 받으실 수 있는 도움으로 기초연금, 어르신 일자리, 돌봄 서비스, 경로식당, 무료 치매 검사가 있어요. 궁금한 걸 말씀해 주시면 자세히 알려 드릴게요. 복지관 상담을 바로 예약해 드릴 수도 있어요.', book: { title: '복지 종합 상담', h: 14, place: `${CENTER} 1층 상담실`, bring: '신분증' } }
+];
+let pendingOffer = null;
+function fmtSlot(d, h, min) {
+  const t0 = new Date(); t0.setHours(0, 0, 0, 0);
+  const d0 = new Date(d); d0.setHours(0, 0, 0, 0);
+  const diff = Math.round((d0 - t0) / 864e5);
+  return { d, rel: ['오늘', '내일', '모레'][diff] || `${d.getMonth() + 1}월 ${d.getDate()}일`, date: `${d.getMonth() + 1}월 ${d.getDate()}일 ${WEEK[d.getDay()]}요일`, day: `${WEEK[d.getDay()]}요일`, time: `${h < 12 ? '오전' : '오후'} ${h % 12 || 12}시${min ? ' ' + min + '분' : ''}` };
+}
+/* 요일이 정해진 행사는 다음 그 요일, 아니면 다음 평일 */
+function slotAt(dow, h, min) {
+  const now = new Date(), d = new Date();
+  if (dow === undefined) { d.setDate(d.getDate() + 1); while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1); }
+  else {
+    let diff = (dow - now.getDay() + 7) % 7;
+    if (diff === 0 && now.getHours() * 60 + now.getMinutes() >= h * 60 + (min || 0)) diff = 7;
+    d.setDate(d.getDate() + diff);
+  }
+  return fmtSlot(d, h, min || 0);
+}
+function bookItem(o, isEvent, t) {
+  /* 상담·검사처럼 날짜가 자유로운 건 말한 날짜·시간을 따르고, 행사는 정해진 일정으로 */
+  const said = !isEvent && t && /(오늘|내일|모레|요일|\d{1,2}\s*일|\d{1,2}\s*시|(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*시)/.test(t);
+  const w = said ? whenOf(t, o.h) : slotAt(o.dow, o.h, o.min), verb = isEvent ? '신청' : '예약';
+  const rows = [[isEvent ? '행사' : '내용', o.title], ['날짜', w.date], ['시간', w.time], ['장소', isEvent ? `${CENTER} ${o.place}` : o.place]];
+  if (o.bring) rows.push(['준비물', o.bring]);
+  rows.push([isEvent ? '신청번호' : '예약번호', 'SN-' + String(Math.floor(100000 + Math.random() * 900000))]);
+  return { reserve: { name: o.title, date: w.date, time: w.time, rows, verb, alarm: { day: w.rel, time: w.time, text: `${o.title} ${verb}` } },
+    say: `${verb}했어요. ${w.date} ${w.time}, ${o.title}${copula(o.title)}. 하루 전에 한 번 더 알려 드릴게요.` };
+}
+function eventList() {
+  const list = EVENTS.map(e => ({ e, w: slotAt(e.dow, e.h, e.min) })).sort((a, b) => a.w.d - b.w.d);
+  const top = list.slice(0, 3), last = top[top.length - 1].e.title;
+  return { local: true,
+    say: `이번 주 ${CENTER}에는 행사가 ${KNUM[list.length]} 가지 있어요. 가까운 건 ${top.map(x => `${x.w.day} ${x.w.time} ${x.e.title}`).join(', ')}${copula(last)}. 신청하고 싶은 걸 말씀하시거나 화면의 신청 버튼을 눌러 주세요.`,
+    info: { title: `이번 주 ${CENTER} 행사`, items: list.map(x => ({ label: `${x.w.date} ${x.w.time}`, main: x.e.title, sub: `${x.e.place} · ${x.e.note} · ${x.e.seats}`, btn: '신청', fn: () => bookItem(x.e, true), q: `${x.e.title} 신청할게요` })) } };
+}
+function eventInfo(ev) {
+  const w = slotAt(ev.dow, ev.h, ev.min);
+  return { local: true, offer: () => commitBooking(bookItem(ev, true)),
+    say: `${topic(ev.title)} ${w.date} ${w.time}에 ${CENTER} ${ev.place}에서 해요. ${ev.note}. 신청해 드릴까요?`,
+    info: { title: ev.title, items: [{ label: `${w.date} ${w.time}`, main: `${CENTER} ${ev.place}`, sub: `${ev.note} · ${ev.seats}${ev.bring ? ' · 준비물: ' + ev.bring : ''}`, btn: '신청', fn: () => bookItem(ev, true), q: `${ev.title} 신청할게요` }] } };
+}
+function welfare(t) {
+  const centerQ = /복지관|경로당|노인정|문화센터/.test(t), ev = EVENTS.find(e => e.key.test(t));
+  if ((centerQ && /행사|프로그램|일정|뭐\s*(해|하|있)|무슨|교실|수업|강좌|소식/.test(t)) || /무슨 행사|행사 (뭐|있|알려)|이번 주 행사/.test(t)) return ev ? eventInfo(ev) : eventList();
+  if (ev && /복지관|교실|프로그램|행사|수업|강좌|상영회|나들이|체조|서예/.test(t)) return eventInfo(ev);
+  const sv = SERVICES.find(x => x.key.test(t));
+  if (sv) return { local: true, say: sv.say, offer: () => commitBooking(bookItem(sv.book, false)),
+    info: { title: sv.book.title, items: [{ label: '장소', main: sv.book.place, sub: sv.book.bring ? '준비물: ' + sv.book.bring : '', btn: sv.btn || '상담 예약', fn: () => bookItem(sv.book, false), q: `${sv.book.title} 예약할게요` }] } };
+  return null;
+}
+function commitBooking(bk, q) {
+  const now = new Date(), at = `${pad(now.getHours())}:${pad(now.getMinutes())}`, b = bk.reserve;
+  pendingOffer = null;
+  if (bookings.some(x => x.name === b.name && x.date === b.date && x.time === b.time)) {
+    const msg = `${b.date} ${b.time} ${b.name}${b.verb === '신청' ? '은 이미 신청' : '은 이미 예약'}돼 있어요.`;
+    addB('ai', msg); history.unshift({ at, q: q || b.name, a: msg }); speak(msg); return;
+  }
+  bookings.push(b); alarms.push(b.alarm); pendingOffer = null;
+  addB('ai', bk.say, '', b.verb === '신청' ? '신청 완료' : '예약 완료'); addCard(b);
+  history.unshift({ at, q: q || `${b.name} ${b.verb}`, a: bk.say });
+  speak(bk.say);
+}
+function addInfoCard(info) {
+  const el = document.createElement('div');
+  el.className = 'rcard';
+  el.innerHTML = `<h3>${esc(info.title)}</h3>` + info.items.map((it, i) => `<div class="irow"><div><span class="who">${esc(it.label)}</span><b>${esc(it.main)}</b>${it.sub ? `<span class="isub">${esc(it.sub)}</span>` : ''}</div>${it.btn ? `<button type="button" data-i="${i}">${esc(it.btn)}</button>` : ''}</div>`).join('') + '<p class="foot">목업 시연용 예시 정보예요</p>';
+  el.addEventListener('click', e => {
+    const bt = e.target.closest('button[data-i]'); if (!bt) return;
+    if (busy) { toast('앞 질문에 대답하고 있어요. 잠시만 기다려 주세요.'); return; }
+    const it = info.items[+bt.dataset.i];
+    stopSpeak(); addB('me', it.q); commitBooking(it.fn(), it.q);
+    bt.disabled = true; bt.textContent = '완료';
+  });
+  $('#log').appendChild(el); scrollLog();
+}
 function booking(t) {
-  if (!/예약|예매|잡아\s*줘/.test(t)) return null;
+  if (!/예약|예매|신청|접수|잡아\s*줘/.test(t)) return null;
   if (/어떻게|방법/.test(t)) return null;
   if (/취소/.test(t)) {
     const b = bookings.pop();
     if (!b) return { say: '취소할 예약이 없어요.', local: true };
     const i = alarms.indexOf(b.alarm); if (i >= 0) alarms.splice(i, 1);
-    return { say: `${b.name} 예약을 취소했어요.`, local: true };
+    return { say: `${b.name} ${b.verb || '예약'}${b.verb === '신청' ? '을' : '을'} 취소했어요.`, local: true };
   }
   if (/확인|언제|뭐 있|있어\?|있나/.test(t)) {
     if (!bookings.length) return { say: '아직 잡힌 예약이 없어요. 내일 오전 10시에 병원 예약해줘, 처럼 말씀해 주세요.', local: true };
     return { say: `예약이 ${bookings.length}건 있어요. ` + bookings.map(b => `${b.date} ${b.time} ${b.name}`).join(', ') + '.', local: true };
   }
+  const sv = SERVICES.find(x => x.key.test(t));
+  if (sv) return bookItem(sv.book, false, t);
+  const ev = EVENTS.find(x => x.key.test(t));
+  if (ev) return bookItem(ev, true);
+  if (/복지관|경로당|교실|프로그램|행사|강좌|수업/.test(t)) return eventList();
   const hit = PLACES.find(p => p[0].test(t)), pl = hit ? hit[1] : { name: '말씀하신 곳', where: '자세한 위치는 예약 문자로 보내 드릴게요', bring: '', h: 10 };
   const w = whenOf(t, pl.h), no = 'SN-' + String(Math.floor(100000 + Math.random() * 900000));
   const rows = [['날짜', w.date], ['시간', w.time]];
@@ -759,7 +872,7 @@ function booking(t) {
 function addCard(b) {
   const el = document.createElement('div');
   el.className = 'rcard';
-  el.innerHTML = '<h3>예약 확인</h3><dl>' + b.rows.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('') + '</dl><p class="foot">목업 시연용 예시 정보예요</p>';
+  el.innerHTML = `<h3>${b.verb === '신청' ? '신청 확인' : '예약 확인'}</h3><dl>` + b.rows.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('') + '</dl><p class="foot">목업 시연용 예시 정보예요</p>';
   $('#log').appendChild(el); scrollLog();
 }
 
@@ -797,14 +910,9 @@ async function respond(text, th) {
     openSheet(r.sheet); speak(q);
     return;
   }
-  if (r.reserve) {
-    th.remove();
-    bookings.push(r.reserve); alarms.push(r.reserve.alarm);
-    addB('ai', r.say, '', '예약 완료'); addCard(r.reserve);
-    history.unshift({ at, q: text, a: r.say });
-    speak(r.say);
-    return;
-  }
+  if (r.run) { th.remove(); r.run(); return; }
+  if (r.reserve) { th.remove(); commitBooking(r, text); return; }
+  pendingOffer = r.offer || null;
   let say = r.say, tag = '', ctx = '';
   if (r.weather) {
     let w;
@@ -825,6 +933,7 @@ async function respond(text, th) {
   th.remove();
   const parts = sentences(say), first = parts.slice(0, 3).join(' '), rest = parts.slice(3).join(' ');
   addB('ai', first, rest, tag); history.unshift({ at, q: text, a: say });
+  if (r.info) addInfoCard(r.info);
   if (r.chips && !/Gemini|Claude/.test(tag)) { const c = document.createElement('div'); c.className = 'chips'; c.innerHTML = chipHtml(HELP_Q.slice(0, 4)); $('#log').appendChild(c); scrollLog(); }
   speak(first, null, tag === 'Gemini');
 }
