@@ -185,7 +185,6 @@ h2{font-size:1.4rem;line-height:1.25;margin:6px 0 12px}
   <div class="field"><label for="nameIn">어떻게 불러 드릴까요?</label><input id="nameIn" class="inp" autocomplete="off"></div>
   <div class="field"><span class="lb">말 속도</span><div class="seg" data-set="rate"><button type="button" data-v="0.85">느리게</button><button type="button" data-v="1">보통</button></div></div>
   <div class="field"><span class="lb">글씨 크기</span><div class="seg" data-set="xl"><button type="button" data-v="0">크게</button><button type="button" data-v="1">아주 크게</button></div></div>
-  <div class="field"><span class="lb">첫 화면 인사 읽어 주기</span><div class="seg" data-set="greet"><button type="button" data-v="1">켜기</button><button type="button" data-v="0">끄기</button></div></div>
   <p class="sec">소리 상태</p>
   <p class="hint" id="voiceInfo"></p>
   <button class="big" id="soundTest" type="button" style="margin-top:10px">소리 확인</button>
@@ -492,6 +491,9 @@ function listen(retried) {
   try { rec = new Rec(); } catch (e) { noMicFallback(); return; }
   const me = rec;
   rec.lang = 'ko-KR'; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
+  let quietT = 0;
+  const finish = () => { if (rec === me) { me._byUs = true; try { me.stop(); } catch (e) {} } };
+  const maxT = setTimeout(finish, 10000);
   rec.onresult = e => {
     let t = '';
     for (let i = 0; i < e.results.length; i++) {
@@ -499,9 +501,11 @@ function listen(retried) {
       if (e.results[i].isFinal) { finalT = t; conf = e.results[i][0].confidence; }
     }
     lastT = t; setLive(t);
+    clearTimeout(quietT); quietT = setTimeout(finish, 1500);
   };
   rec.onerror = e => { err = e.error; micErr = e.error + ' (' + new Date().toLocaleTimeString() + ')'; };
   rec.onend = () => {
+    clearTimeout(quietT); clearTimeout(maxT);
     rec = null;
     const said = (finalT || lastT).trim();
     if (said) { micErr = '없음 (마지막 인식: ' + said.slice(0, 20) + ')'; heard(said, finalT ? conf : 1); return; }
@@ -518,7 +522,7 @@ function listen(retried) {
       'no-speech': '말씀이 들리지 않았어요. 버튼을 누르고 바로, 휴대폰 가까이에서 말씀해 주세요.'
     };
     const msg = MSG[err] || '말씀이 들리지 않았어요. 버튼을 누르고 바로, 휴대폰 가까이에서 말씀해 주세요.';
-    toast(msg); speak(msg);
+    toast(`${msg} (오류: ${err || '응답 없음'})`); speak(msg);
     if (err === 'language-not-supported') openType();
   };
   $$('.notice').forEach(n => { n.hidden = true; });
@@ -1075,7 +1079,6 @@ $('#testBtn').addEventListener('click', async () => {
 $('#startBtn').addEventListener('click', () => {
   unlockAudio();
   $('#start').hidden = true; renderHome();
-  if (S.greet) speak(`${S.name} 님, 안녕하세요. 궁금한 게 있으면 가운데 버튼을 누르고 말씀하세요.`);
 });
 if (hasTTS) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
 applyXl(); setMode('idle'); renderHome();
