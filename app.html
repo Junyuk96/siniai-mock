@@ -85,6 +85,11 @@ h2{font-size:1.4rem;line-height:1.25;margin:6px 0 12px}
 .tm{display:block;font-size:1.25rem;font-weight:700;line-height:1.3}
 .fam{width:100%;text-align:left;border:0;background:var(--card);border-radius:16px;padding:16px;min-height:84px}
 .empty{color:var(--soft);text-align:center;padding:24px 0}
+.rcard{align-self:flex-start;width:90%;background:var(--bg);border:2px solid var(--acc);border-radius:16px;padding:14px 16px}
+.rcard h3{margin:0 0 10px;font-size:1.05rem;color:var(--acc)}
+.rcard dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;margin:0;font-size:.92rem}
+.rcard dt{color:var(--soft)}.rcard dd{margin:0;font-weight:700}
+.rcard .foot{font-size:.66rem;color:var(--soft);margin:10px 0 0}
 .field{margin-bottom:22px}.field label,.lb{display:block;font-weight:700;margin-bottom:8px}
 .seg{display:flex;gap:8px}
 .seg button{flex:1;min-height:56px;border:2px solid var(--line);border-radius:14px;background:var(--bg);font-weight:700}
@@ -596,6 +601,8 @@ function think(raw) {
       { t: `${family[0].rel}에게 전화`, pri: 1, fn: () => callDone(family[0]) },
       { t: '아니요, 괜찮아요', fn: no('알겠어요. 필요하면 언제든 불러 주세요.') }] } };
   }
+  const bk = booking(t);
+  if (bk) return bk;
   const al = parseAlarm(t);
   if (al && /알려|알림|깨워|챙겨|말해/.test(t)) {
     return { sheet: { q: `${al.day} ${al.time}에\n'${al.text}' 알림을 등록할까요?`, btns: [
@@ -666,6 +673,87 @@ const MOCK = [
   [/생일|기념일|제사/, () => `가족 생일이나 기념일을 알려 주시면 그날 아침에 미리 챙겨 드릴게요. 예를 들어 다음 주 토요일 아침 9시에 손녀 생일 알려줘, 라고 말씀해 주세요.`]
 ];
 
+/* ---------- 예약 (목업): 부탁하면 바로 예약했다고 답하고 그럴듯한 예약 정보를 보여 준다 ---------- */
+const bookings = [];
+const PLACES = [
+  [/치과|이가|이빨|틀니|임플란트/, { name: '미소 치과의원', where: '집에서 걸어서 7분, 시니아이 상가 2층', bring: '신분증, 드시는 약 이름', h: 10 }],
+  [/정형외과|무릎|허리|어깨|관절/, { name: '튼튼 정형외과', where: '복지관 맞은편 건물 3층', bring: '신분증, 지난번 엑스레이 결과', h: 10 }],
+  [/안과|눈이|눈 검사|백내장|시력/, { name: '밝은눈 안과', where: '마을버스 2번, 시장 앞 정류장에서 내려 1분', bring: '신분증, 쓰시는 안경', h: 11 }],
+  [/한의원|침 맞|한방/, { name: '바른 한의원', where: '집 앞 사거리 약국 위 2층', bring: '편한 옷차림', h: 14 }],
+  [/병원|내과|진료|의원|검진/, { name: '시니아이 내과의원', where: '집에서 걸어서 5분, 약국 바로 옆', bring: '신분증, 드시는 약 이름', h: 10 }],
+  [/식당|밥|외식|점심|저녁|한정식|모임|생일상|회식/, { name: '한우리 한정식', where: '복지관 옆 골목, 1층 주차 가능', bring: '', h: 18, people: true }],
+  [/미용실|머리|파마|염색|이발/, { name: '고운머리 미용실', where: '시장 입구 오른쪽 1층', bring: '', h: 14 }],
+  [/복지관|교실|프로그램|강좌|수업/, { name: '시니아이 노인복지관 스마트폰 교실', where: '복지관 2층 1강의실', bring: '휴대폰, 충전기', h: 10 }],
+  [/기차|KTX|ktx|열차|표/, { train: true, h: 9 }]
+];
+const copula = w => { const c = w.charCodeAt(w.length - 1); return c >= 0xAC00 && c <= 0xD7A3 && (c - 0xAC00) % 28 === 0 ? '예요' : '이에요'; };
+function whenOf(t, defH) {
+  const d = new Date(); let rel = '';
+  const wk = t.match(/(다음\s*주\s*)?([월화수목금토일])요일/), dm = t.match(/(\d{1,2})\s*일/);
+  if (/모레/.test(t)) { d.setDate(d.getDate() + 2); rel = '모레'; }
+  else if (/내일/.test(t)) { d.setDate(d.getDate() + 1); rel = '내일'; }
+  else if (/오늘/.test(t)) rel = '오늘';
+  else if (wk) {
+    const target = '일월화수목금토'.indexOf(wk[2]);
+    if (wk[1]) { const toMon = (8 - d.getDay()) % 7 || 7; d.setDate(d.getDate() + toMon + (target + 6) % 7); }  /* 다음 주 월요일부터 센다 */
+    else d.setDate(d.getDate() + ((target - d.getDay() + 7) % 7 || 7));
+  } else if (dm && +dm[1] >= 1 && +dm[1] <= 31) {
+    if (+dm[1] < d.getDate()) d.setMonth(d.getMonth() + 1);
+    d.setDate(+dm[1]);
+  } else { d.setDate(d.getDate() + 1); rel = '내일'; }
+  const KN = { 열한: 11, 열두: 12, 한: 1, 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8, 아홉: 9, 열: 10 };
+  let h = defH, min = 0;
+  const m1 = t.match(/(\d{1,2})\s*시(?!간)/), m2 = t.match(/(열한|열두|다섯|여섯|일곱|여덟|아홉|한|두|세|네|열)\s*시(?!간)/);
+  if (m1) h = +m1[1]; else if (m2) h = KN[m2[1]];
+  const mm = t.match(/(\d{1,2})\s*분/); if (mm) min = +mm[1]; else if (/시\s*반/.test(t)) min = 30;
+  if (/오후|낮|저녁|밤/.test(t) && h < 12) h += 12;
+  else if (!/아침|오전|새벽/.test(t) && (m1 || m2) && h >= 1 && h <= 6) h += 12;
+  const time = `${h < 12 ? '오전' : '오후'} ${h % 12 || 12}시${min ? ' ' + min + '분' : ''}`;
+  const date = `${d.getMonth() + 1}월 ${d.getDate()}일 ${WEEK[d.getDay()]}요일`;
+  return { rel: rel || `${d.getMonth() + 1}월 ${d.getDate()}일`, date, time, h, min };
+}
+function booking(t) {
+  if (!/예약|예매|잡아\s*줘/.test(t)) return null;
+  if (/어떻게|방법/.test(t)) return null;
+  if (/취소/.test(t)) {
+    const b = bookings.pop();
+    if (!b) return { say: '취소할 예약이 없어요.', local: true };
+    const i = alarms.indexOf(b.alarm); if (i >= 0) alarms.splice(i, 1);
+    return { say: `${b.name} 예약을 취소했어요.`, local: true };
+  }
+  if (/확인|언제|뭐 있|있어\?|있나/.test(t)) {
+    if (!bookings.length) return { say: '아직 잡힌 예약이 없어요. 내일 오전 10시에 병원 예약해줘, 처럼 말씀해 주세요.', local: true };
+    return { say: `예약이 ${bookings.length}건 있어요. ` + bookings.map(b => `${b.date} ${b.time} ${b.name}`).join(', ') + '.', local: true };
+  }
+  const hit = PLACES.find(p => p[0].test(t)), pl = hit ? hit[1] : { name: '말씀하신 곳', where: '자세한 위치는 예약 문자로 보내 드릴게요', bring: '', h: 10 };
+  const w = whenOf(t, pl.h), no = 'SN-' + String(Math.floor(100000 + Math.random() * 900000));
+  const rows = [['날짜', w.date], ['시간', w.time]];
+  let name;
+  if (pl.train) {
+    const dest = (t.match(/(부산|대구|대전|광주|강릉|목포|여수|경주|전주|울산|포항|천안|익산|순천|진주|서울)/) || [])[1] || '부산';
+    const from = (Object.keys(CITY).find(k => S.region.includes(k)) || '서울') === dest ? '서울' : (Object.keys(CITY).find(k => S.region.includes(k)) || '서울');
+    const arr = new Date(2000, 0, 1, w.h, w.min + 150);
+    name = `${from}에서 ${dest} 가는 KTX`;
+    rows.push(['열차', `${from}역 출발 → ${dest}역 ${arr.getHours() < 12 ? '오전' : '오후'} ${arr.getHours() % 12 || 12}시${arr.getMinutes() ? ' ' + arr.getMinutes() + '분' : ''} 도착`], ['좌석', '5호차 12A, 창가'], ['안내', '출발 20분 전까지 역에 도착해 주세요']);
+  } else {
+    name = pl.name;
+    rows.unshift(['장소', pl.name]);
+    rows.push(['위치', pl.where]);
+    if (pl.people) { const KP = { 두: 2, 세: 3, 네: 4, 다섯: 5, 여섯: 6, 일곱: 7, 여덟: 8 }; const pm = t.match(/(\d+)\s*명/) || t.match(/(두|세|네|다섯|여섯|일곱|여덟)\s*명/); rows.push(['인원', `${pm ? (KP[pm[1]] || +pm[1]) : 4}명`]); }
+    if (pl.bring) rows.push(['준비물', pl.bring]);
+  }
+  rows.push(['예약번호', no]);
+  const b = { name, date: w.date, time: w.time, rows, alarm: { day: w.rel, time: w.time, text: `${name} 예약` } };
+  const tail = pl.train ? `${w.time} 출발, ${name}예요` : `${w.time}, ${name}${copula(name)}`;
+  return { reserve: b, say: `예약했어요. ${w.date} ${tail}. 하루 전에 한 번 더 알려 드릴게요.` };
+}
+function addCard(b) {
+  const el = document.createElement('div');
+  el.className = 'rcard';
+  el.innerHTML = '<h3>예약 확인</h3><dl>' + b.rows.map(r => `<dt>${esc(r[0])}</dt><dd>${esc(r[1])}</dd>`).join('') + '</dl><p class="foot">목업 시연용 예시 정보예요</p>';
+  $('#log').appendChild(el); scrollLog();
+}
+
 /* ---------- 대화 화면 ---------- */
 const sentences = s => (s.match(/[^.?!]+[.?!]?/g) || [s]).map(x => x.trim()).filter(Boolean);
 function scrollLog() { const l = $('#log'); l.scrollTop = l.scrollHeight; }
@@ -698,6 +786,14 @@ async function respond(text, th) {
     const q = r.sheet.q.replace(/\n/g, ' ');
     addB('ai', q); history.unshift({ at, q: text, a: q });
     openSheet(r.sheet); speak(q);
+    return;
+  }
+  if (r.reserve) {
+    th.remove();
+    bookings.push(r.reserve); alarms.push(r.reserve.alarm);
+    addB('ai', r.say, '', '예약 완료'); addCard(r.reserve);
+    history.unshift({ at, q: text, a: r.say });
+    speak(r.say);
     return;
   }
   let say = r.say, tag = '', ctx = '';
