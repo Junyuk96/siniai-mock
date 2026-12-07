@@ -9,18 +9,11 @@
 <body>
 <p>불러오는 중이에요…</p>
 <script>
-/* 이 주소 하나로 항상 최신 화면을 보여 주기 위한 시작 파일.
+/* 이 주소 하나로 항상 최신 화면을 열기 위한 시작 파일.
    GitHub Pages는 파일을 몇 분 동안 휴대폰에 저장해 두기 때문에,
-   실제 앱(app.html)은 매번 새로 받아 와서 화면에 그린다. 주소 뒤 #key=... 는 그대로 유지된다. */
-fetch('app.html?t=' + Date.now(), { cache: 'no-store' })
-  .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
-  .then(function (html) {
-    var hasKey = /key=/.test(location.hash);
-    document.open(); document.write(html); document.close();
-    /* 연결 링크로 열었으면 키를 저장한 뒤 주소창에서 지운다 */
-    if (hasKey) setTimeout(function () { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {} }, 300);
-  })
-  .catch(function () { location.replace('app.html' + location.hash); });
+   실제 앱(app.html)으로 넘어갈 때마다 주소 끝에 시각을 붙여 새로 받게 한다.
+   주소 뒤 #key=... (Gemini 연결 링크)는 그대로 넘겨준다. */
+location.replace('app.html?t=' + Date.now() + location.hash);
 </script>
 </body>
 </html>

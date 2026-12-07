@@ -224,7 +224,7 @@ const save = () => { try { localStorage.setItem('siniai-mock', JSON.stringify(S)
 /* 연결 링크(주소 끝 #key=...)로 열면 키를 이 기기에만 저장하고 주소에서 지운다. # 뒤는 서버로 전송되지 않는다 */
 try {
   const m = location.hash.match(/(?:^#|&)key=([^&]+)/);
-  if (m) { S.key = decodeURIComponent(m[1]); save(); history.replaceState(null, '', location.pathname + location.search); }
+  if (m) { S.key = decodeURIComponent(m[1]); save(); window.history.replaceState(null, '', location.pathname + location.search); }  /* history는 대화 기록 배열 이름과 겹쳐서 window를 붙인다 */
 } catch (e) {}
 
 const alarms = [{ day: '오늘', time: '오후 2시', text: '병원 예약' }, { day: '내일', time: '오전 8시', text: '약 드시기' }];
@@ -269,7 +269,7 @@ function unlockAudio() {
   if (hasTTS && !speechReady) {
     try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; speechSynthesis.speak(u); speechReady = true; } catch (e) {}
   }
-  if (!audioReady && !audioUnlocking) {
+  if (S.hq && S.key && !audioReady && !audioUnlocking) {
     try {
       silentUrl = silentUrl || URL.createObjectURL(pcmToWav(new Uint8Array(4800), 24000));
       audioUnlocking = true; audio.src = silentUrl;
@@ -481,9 +481,11 @@ function noMicFallback(custom) {
   $$('.notice').forEach(n => { n.textContent = msg; n.hidden = false; });
   speak(msg);
 }
-function listen() {
+function listen(retried) {
   let finalT = '', lastT = '', conf = 1, err = '';
+  const startedAt = Date.now();
   try { rec = new Rec(); } catch (e) { noMicFallback(); return; }
+  const me = rec;
   rec.lang = 'ko-KR'; rec.interimResults = true; rec.continuous = false; rec.maxAlternatives = 1;
   rec.onresult = e => {
     let t = '';
@@ -498,8 +500,11 @@ function listen() {
     rec = null;
     const said = (finalT || lastT).trim();
     if (said) { micErr = '없음 (마지막 인식: ' + said.slice(0, 20) + ')'; heard(said, finalT ? conf : 1); return; }
+    if (!me._byUs && !retried && /^(aborted|audio-capture|)$/.test(err) && Date.now() - startedAt < 1500) {
+      setTimeout(() => listen(true), 400); return;  /* 너무 빨리 끊겼으면 한 번 더 */
+    }
     setMode('idle');
-    if (err === 'aborted') return;
+    if (err === 'aborted' && me._byUs) return;
     if (/not-allowed|service-not-allowed/.test(err)) { noMicFallback('마이크 사용이 허용되지 않았어요. 주소창 옆 자물쇠 버튼에서 마이크를 허용한 뒤 다시 눌러 주세요. 그동안은 글자로 입력할 수 있어요.'); return; }
     const MSG = {
       'audio-capture': '마이크를 쓸 수 없어요. 다른 앱이 마이크를 쓰고 있지 않은지 확인해 주세요.',
@@ -541,14 +546,18 @@ function wireDict() {
   });
 }
 function micTap() {
-  if (mode === 'listen') { if (usingDict) { stopDict(); return; } try { if (rec) rec.stop(); } catch (e) {} return; }
+  if (mode === 'listen') { if (usingDict) { stopDict(); return; } try { if (rec) { rec._byUs = true; rec.stop(); } } catch (e) {} return; }
   if (mode === 'think' && busy) { toast('앞 질문에 대답하고 있어요. 잠시만 기다려 주세요.'); return; }
   if (!dict && (!Rec || noMic)) { openType(); if (!Rec && !noMic) noMicFallback(); return; }
   startListening();
 }
 function startListening() {
+  const busyAudio = mode === 'speak' || (hasTTS && (speechSynthesis.speaking || speechSynthesis.pending)) || !audio.paused;
   stopSpeak();
-  if (dict && !noMic) listenDict(); else if (Rec && !noMic) listen(); else openType();
+  if (dict && !noMic) { listenDict(); return; }
+  if (!Rec || noMic) { openType(); return; }
+  /* 읽어 주던 소리가 남아 있으면 마이크가 소리를 못 받는 휴대폰이 있어서, 그때만 잠깐 기다린다 */
+  if (busyAudio) { setMode('listen'); setTimeout(() => listen(false), 400); } else listen(false);
 }
 
 /* ---------- 확인 시트 ---------- */
@@ -873,7 +882,7 @@ function renderSettings() {
 }
 const applyXl = () => document.documentElement.classList.toggle('xl', !!S.xl);
 function go(id) {
-  if (mode === 'listen' && rec) { try { rec.abort(); } catch (e) {} }
+  if (mode === 'listen' && rec) { rec._byUs = true; try { rec.abort(); } catch (e) {} }
   if (mode === 'listen' && usingDict) stopDict();
   closeSheet();
   $$('.view').forEach(v => v.classList.toggle('on', v.id === 'v-' + id));
@@ -898,7 +907,7 @@ function sendFrom(f) {
   const i = f.querySelector('input'), v = i.value.trim();
   if (!v) return;
   if (busy) { toast('앞 질문에 대답하고 있어요. 잠시만 기다려 주세요.'); return; }
-  i.value = ''; i.blur(); stopSpeak(); ask(v);
+  unlockAudio(); i.value = ''; i.blur(); stopSpeak(); ask(v);
 }
 $$('.typeform').forEach(f => {
   f.addEventListener('submit', e => { e.preventDefault(); sendFrom(f); });
@@ -954,9 +963,8 @@ $('#testBtn').addEventListener('click', async () => {
   } catch (e) { out.textContent = '연결 실패: ' + friendly(e) + ' (' + (e.message || e.name) + ')'; }
   chatHist = [];
 });
-document.addEventListener('click', unlockAudio, true);
-document.addEventListener('keydown', unlockAudio, true);
 $('#startBtn').addEventListener('click', () => {
+  unlockAudio();
   $('#start').hidden = true; renderHome();
   if (S.greet) speak(`${S.name} 님, 안녕하세요. 궁금한 게 있으면 가운데 버튼을 누르고 말씀하세요.`);
 });
